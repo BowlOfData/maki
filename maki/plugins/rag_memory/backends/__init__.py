@@ -30,7 +30,7 @@ _SCHEME_MAP = {
 }
 
 
-def store_from_dsn(dsn: str) -> VectorStore:
+def store_from_dsn(dsn: str, api_key: str | None = None, https: bool = False) -> VectorStore:
     """
     Parse *dsn* and return the matching ``VectorStore`` instance.
 
@@ -51,6 +51,8 @@ def store_from_dsn(dsn: str) -> VectorStore:
     import importlib
     mod = importlib.import_module(f".{module_name}", package=__package__)
     cls = getattr(mod, class_name)
+    if scheme == "qdrant" and api_key is not None:
+        return cls(dsn, api_key=api_key, https=https)
     return cls(dsn)
 
 

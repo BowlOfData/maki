@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs
 
 from .base import VectorStore
 
@@ -26,7 +26,7 @@ except ImportError:
 class QdrantStore(VectorStore):
     """Remote or local Qdrant vector store."""
 
-    def __init__(self, dsn: str) -> None:
+    def __init__(self, dsn: str, api_key: Optional[str] = None, https: bool = False) -> None:
         if not _QDRANT_AVAILABLE:
             raise ImportError(
                 "qdrant-client is not installed. Run: pip install qdrant-client>=1.7"
@@ -34,7 +34,12 @@ class QdrantStore(VectorStore):
         parsed = urlparse(dsn)
         host = parsed.hostname or "localhost"
         port = parsed.port or 6333
-        self._client = QdrantClient(host=host, port=port)
+        query_params = parse_qs(parsed.query)
+        if api_key is None:
+            api_key = query_params.get("api_key", [None])[0]
+        if https is None:
+            https = query_params.get("https", [None])[0]
+        self._client = QdrantClient(host=host, port=port, api_key=api_key, https=https)
         self._dim: Dict[str, int] = {}
 
     def is_available(self) -> bool:

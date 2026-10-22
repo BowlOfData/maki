@@ -70,11 +70,13 @@ class RagMemory:
         dsn: Optional[str] = None,
         embedder: Optional[Callable[[str], List[float]]] = None,
         embed_model: Optional[str] = None,
+        api_key: Optional[str] = None,
+        https: bool = False,
     ) -> None:
         from .backends import store_from_dsn
 
         resolved_dsn = dsn or os.environ.get("RAG_DSN", "memory://")
-        self._store = store_from_dsn(resolved_dsn)
+        self._store = store_from_dsn(resolved_dsn, api_key=api_key, https=https)
         self.maki = maki_instance
         self._embedder = embedder
         self._embed_model = (
