@@ -18,6 +18,10 @@ think: false                # optional, ollama only: false turns model thinking 
 stateful: false             # optional, default false
 use_streaming: false        # optional, default false
 trace: runs.jsonl            # optional; record every task, model round and tool call (maki trace show runs.jsonl)
+middleware:                  # optional; built-in interceptors, fail closed (redact, deny_tools, max_arg_chars)
+  - redact
+  - deny_tools: {deny: ["file_writer__*"]}
+  - max_arg_chars: 4000
 memory:                     # optional; limits on what the agent keeps and sends
   history_mode: messages    # text (default) | messages: prior turns as structured chat history
   token_budget: 4096        # stateful conversation budget, in estimated tokens
@@ -80,6 +84,7 @@ from ..agents.agent import Agent
 from ..agents.tool_policy import ToolPolicy
 from ..backend import LLMBackend
 from ..backend_factory import BACKENDS
+from ..middleware import build_interceptors
 from ..objects import GenerationConfig, MemoryPolicy
 from ..plugins import PLUGIN_REGISTRY
 from .loop_jobs import LoopCaps
@@ -193,6 +198,11 @@ def _agent_from_cfg(cfg: dict) -> Agent:
             f"Valid plugins: {', '.join(sorted(PLUGIN_REGISTRY))}"
         )
 
+    try:
+        middleware = build_interceptors(cfg.get("middleware"))  # also before the backend: fail fast
+    except ValueError as exc:
+        raise ValueError(f"Invalid 'middleware' section: {exc}") from exc
+
     backend = _build_fallback(_build_backend(cfg), cfg)
     agent = Agent(
         name=cfg["name"],
@@ -206,6 +216,7 @@ def _agent_from_cfg(cfg: dict) -> Agent:
         tool_policy=_tool_policy_from_cfg(cfg.get("tool_policy")),
         skills=_skills_from_cfg(cfg.get("skills")),
         trace=_trace_from_cfg(cfg.get("trace")),
+        middleware=middleware,
     )
 
     for plugin_name in plugin_names:

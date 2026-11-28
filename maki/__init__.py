@@ -20,7 +20,9 @@ __all__ = ["LLMBackend", "Connector", "Utils", "Agent", "AgentManager", "MakiLLa
            "LoopSpec", "Requirement",
            "LLMResponse",
            "GenerationConfig", "Message", "ConversationMemory", "MemoryPolicy", "RateLimiter", "BackendType",
-           "ToolCall", "AgentCallback", "LoggingCallback", "ToolPolicy", "init_backend", "FallbackBackend", "EvalCase", "EvalSuite", "run_eval", "SkillRegistry", "config", "__version__"]
+           "ToolCall", "AgentCallback", "LoggingCallback", "ToolPolicy", "init_backend", "FallbackBackend", "EvalCase", "EvalSuite", "run_eval", "SkillRegistry", "config", "__version__",
+           "TraceCallback", "CheckpointStore", "Interceptor", "Block", "Redact", "DenyTools", "MaxArgChars",
+           "InterceptorBlocked", "InterceptorError"]
 
 _LAZY_EXPORTS = {
     "LLMBackend":     (".backend",       "LLMBackend"),
@@ -51,6 +53,13 @@ _LAZY_EXPORTS = {
     "ToolPolicy":     (".agents.tool_policy", "ToolPolicy"),
     "TraceCallback":  (".trace",         "TraceCallback"),
     "CheckpointStore": (".checkpoint",   "CheckpointStore"),
+    "Interceptor": (".middleware", "Interceptor"),
+    "Block": (".middleware", "Block"),
+    "Redact": (".middleware", "Redact"),
+    "DenyTools": (".middleware", "DenyTools"),
+    "MaxArgChars": (".middleware", "MaxArgChars"),
+    "InterceptorBlocked": (".middleware", "InterceptorBlocked"),
+    "InterceptorError": (".middleware", "InterceptorError"),
     "FallbackBackend": (".fallback",     "FallbackBackend"),
     "EvalCase":       (".eval",          "EvalCase"),
     "SkillRegistry":  (".skills",        "SkillRegistry"),

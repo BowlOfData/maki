@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..callbacks import fire
 from ..exceptions import MakiValidationError
+from ..middleware import InterceptorBlocked, InterceptorChain, InterceptorError, blocked_tool_message
 from ..objects import Message, ToolCall, clip_text
 from ..usage import TokenRelay
 from .tool_policy import ToolPolicy
@@ -265,9 +266,17 @@ class PluginHandler:
         setattr(_checked, '_plugin_contract_checked', True)
         setattr(cls, '__init__', _checked)
 
+    def _chain(self) -> InterceptorChain:
+        """The host agent's interceptors (none for a host without a ``middleware`` list)."""
+        return InterceptorChain(getattr(self, "middleware", None))
+
+    def _chat(self, fn, prompt: str, system: Optional[str] = None, history: Optional[List[Message]] = None):
+        """``fn(prompt, system=, history=)`` (a backend's ``chat``) with the agent's interceptors around it."""
+        return self._chain().guard_chat(self, fn, prompt, system, history)
+
     def _call_llm(self, prompt: str) -> str:
         """Send a plain prompt to the backend and return the response text."""
-        return self.maki.chat(prompt).content
+        return self._chat(self.maki.chat, prompt).content
 
     def _init_plugins(self) -> None:
         """
@@ -433,6 +442,13 @@ class PluginHandler:
     def _execute_tool_call(self, tc: ToolCall) -> str:
         """Execute one native tool call and return a string result."""
         try:
+            tc = self._chain().before_tool(self, tc)
+        except InterceptorBlocked as blocked:
+            logger.warning("Interceptor blocked tool call %s: %s", tc.name, blocked)
+            fire(self._callbacks(), "on_tool_start", self, tc)
+            fire(self._callbacks(), "on_tool_error", self, tc, blocked, 0.0)
+            return blocked_tool_message(str(blocked))
+        try:
             plugin_name, method_name = tc.name.split("__", 1)
         except ValueError:
             return f"Error: tool name '{tc.name}' must be in 'plugin__method' format"
@@ -555,11 +571,16 @@ class PluginHandler:
         callbacks = self._callbacks()
         save_round = getattr(self, "_checkpoint_round", None)
         done = sum(1 for m in resume or () if m.role == "assistant")
+        chain = self._chain()
         for _ in range(max((self._tool_policy().max_rounds or _MAX_TOOL_ROUNDS) - done, 0)):
-            fire(callbacks, "on_model_start", self, list(messages))
-            response = self.maki.chat_turn(messages, tool_specs, system=system)
+            sent_system, sent = chain.before_model(self, system, messages)  # what the model sees; memory keeps the original
+            fire(callbacks, "on_model_start", self, list(sent))
+            response = None
+            try:
+                response = chain.after_model(self, self.maki.chat_turn(sent, tool_specs, system=sent_system))
+            finally:
+                fire(callbacks, "on_model_end", self, response, response.tool_calls if response else None)
             calls = response.tool_calls
-            fire(callbacks, "on_model_end", self, response, calls)
             if not calls:
                 self._last_tool_trace = messages[start:]
                 return response.content
@@ -571,10 +592,14 @@ class PluginHandler:
 
         # Max rounds reached: force a text answer. Some models answer a bare "continue" with nothing
         # after a tool exchange, so this one call carries an instruction (it is not stored in the trace).
-        closing = messages + [Message("user", _FINAL_ROUND_NOTE)]
+        sent_system, closing = chain.before_model(self, system, messages + [Message("user", _FINAL_ROUND_NOTE)])
         fire(callbacks, "on_model_start", self, list(closing))
-        response = self.maki.chat_turn(closing, tool_specs, system=system, tool_choice="none")
-        fire(callbacks, "on_model_end", self, response, None)
+        response = None
+        try:
+            response = chain.after_model(
+                self, self.maki.chat_turn(closing, tool_specs, system=sent_system, tool_choice="none"))
+        finally:
+            fire(callbacks, "on_model_end", self, response, None)
         self._last_tool_trace = messages[start:]
         return response.content or ""
 
@@ -592,6 +617,10 @@ class PluginHandler:
         tool_specs = self._build_tool_specs()
         if getattr(self.maki, "supports_typed_messages", False) is True:
             return self._run_typed_tool_loop(task, context, system, tool_specs, resume)
+        if self._chain().has_model_hooks:
+            raise InterceptorError(
+                f"{type(self.maki).__name__} does not use typed messages, so before_model/after_model "
+                "interceptors cannot see its tool loop; refusing to run it unguarded")
         if resume:
             logger.warning("Cannot continue an interrupted tool loop on a backend without typed messages; "
                            "starting the task again")
@@ -639,6 +668,19 @@ class PluginHandler:
             return {"error": "Tool call missing 'plugin' name"}
         if not isinstance(method_name, str) or not method_name:
             return {"plugin": plugin_name, "error": "Tool call missing 'method' name"}
+
+        if isinstance(args, dict):
+            intercepted = ToolCall(id="", name=f"{plugin_name}__{method_name}", args=args)
+            try:
+                intercepted = self._chain().before_tool(self, intercepted)
+            except InterceptorBlocked as denied:
+                logger.warning("Interceptor blocked tool call %s: %s", intercepted.name, denied)
+                fire(self._callbacks(), "on_tool_start", self, intercepted)
+                fire(self._callbacks(), "on_tool_error", self, intercepted, denied, 0.0)
+                return {"plugin": plugin_name, "method": method_name, "error": blocked_tool_message(str(denied))}
+            if intercepted.name != f"{plugin_name}__{method_name}":  # changed: split it; unchanged: keep the parts as parsed
+                plugin_name, _, method_name = intercepted.name.partition("__")
+            args = intercepted.args
 
         plugin = self.plugins.get(plugin_name)
         if not plugin:

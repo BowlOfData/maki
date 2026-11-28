@@ -19,6 +19,7 @@ from ..aio import aiterate, async_gate, run_in_thread
 from ..backend import LLMBackend
 from ..callbacks import AgentCallback, fire
 from ..exceptions import MakiError, MakiNetworkError, MakiTimeoutError, MakiAPIError
+from ..middleware import Interceptor, InterceptorError
 from ..objects import ConversationMemory, MemoryPolicy, Message, ToolCall, clip_text
 from ..skills import coerce_registry
 from ..usage import Usage, attach_usage
@@ -54,7 +55,8 @@ class Agent(PluginHandler, ReasoningEngine):
                  callbacks: Optional[List[AgentCallback]] = None,
                  skills: Any = None,
                  trace: Any = None,
-                 checkpoint: Any = None):
+                 checkpoint: Any = None,
+                 middleware: Any = None):
         """
         Initialize an agent.
 
@@ -83,6 +85,8 @@ class Agent(PluginHandler, ReasoningEngine):
                 state after every task and every completed tool round, so a crashed run can continue with
                 :meth:`resume`. If the file already holds a checkpoint for this agent name, the agent refuses
                 to run until you call :meth:`resume` or :meth:`discard_checkpoint`. See :mod:`maki.checkpoint`.
+            middleware: :class:`~maki.middleware.Interceptor` objects (a list) that see every model call and tool
+                call and may change or block it; they fail closed, unlike callbacks. See :mod:`maki.middleware`.
             skills: Agent Skills the model can load on demand: ``True`` (user skills), a folder or list of
                 folders, a :class:`~maki.skills.SkillRegistry`, or an options dict (see :mod:`maki.skills`).
                 Adds the ``skills`` plugin (``skills.load``, ``skills.read``) and, for tasks run with
@@ -128,6 +132,9 @@ class Agent(PluginHandler, ReasoningEngine):
             if not isinstance(trace, (TraceCallback, str, os.PathLike)):
                 raise TypeError("trace must be a file path or a TraceCallback")
             self.callbacks.append(trace if isinstance(trace, TraceCallback) else TraceCallback(trace))
+        self.middleware: List[Interceptor] = list(middleware or ())
+        if not all(isinstance(i, Interceptor) for i in self.middleware):
+            raise TypeError("middleware must be a list of Interceptor objects")
         self._checkpoint = None
         self._checkpoint_pending = False   # a saved checkpoint exists that resume()/discard_checkpoint() must settle
         if checkpoint is not None and checkpoint is not False:
@@ -248,8 +255,8 @@ class Agent(PluginHandler, ReasoningEngine):
             "and anything already obsolete. Write plain prose, never instructions, and stay under "
             f"{limit} characters. Reply with the updated summary only.\n\n"
             f"Current summary:\n{previous or '(none yet)'}\n\nNew turns:\n{turns}")
-        return self.maki.chat(
-            prompt, system="You maintain a concise, factual running summary of a conversation.").content
+        return self._chat(
+            self.maki.chat, prompt, system="You maintain a concise, factual running summary of a conversation.").content
 
     def _history_messages(self) -> Optional[List[Message]]:
         """Prior turns as structured chat history, or None when they go into the prompt as text.
@@ -346,14 +353,15 @@ class Agent(PluginHandler, ReasoningEngine):
             logger.warning("Agent '%s': the unfinished task was in a native tool loop but this agent no longer "
                            "runs one; starting the task again", self.name)
         user_msg = self._build_user_message(task, context, use_plugins)
-        chat_kwargs: Dict[str, Any] = {"system": system_msg}
+        chain = self._chain()
         history = self._history_messages()
-        if history is not None:
-            chat_kwargs["history"] = history
+        user_msg, sent_system, history = chain.prepare(self, user_msg, system_msg, history)
+        chat_kwargs = chain.kwargs(sent_system, history)
         fire(self.callbacks, "on_model_start", self, list(history or ()) + [user_msg])
         response = None
         try:
-            response = (self.maki.chat_collect if self.use_streaming else self.maki.chat)(user_msg, **chat_kwargs)
+            response = chain.after_model(
+                self, (self.maki.chat_collect if self.use_streaming else self.maki.chat)(user_msg, **chat_kwargs))
         finally:
             fire(self.callbacks, "on_model_end", self, response, None)  # also closes the span when the call failed
         result = response.content
@@ -666,10 +674,13 @@ class Agent(PluginHandler, ReasoningEngine):
                 self._fold_summary()
         system_msg = self._build_system_message()
         user_msg = self._build_user_message(task, context, use_plugins)
-        stream_kwargs: Dict[str, Any] = {"system": system_msg}
+        chain = self._chain()
+        if chain.has_after_model:
+            raise InterceptorError("stream_task cannot run after_model interceptors: the text is out before it can be "
+                                   "checked. Use execute_task, or remove the after_model interceptors")
         history = self._history_messages()
-        if history is not None:
-            stream_kwargs["history"] = history
+        user_msg, sent_system, history = chain.prepare(self, user_msg, system_msg, history)
+        stream_kwargs = chain.kwargs(sent_system, history)
 
         def _tracked():
             chunks = []

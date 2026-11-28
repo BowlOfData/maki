@@ -62,6 +62,7 @@ from ..exceptions import (
     MakiTimeoutError,
     MakiValidationError,
 )
+from ..middleware import InterceptorBlocked, InterceptorError
 from ..trace import PARENT_SPAN_HEADER, TRACE_HEADER, set_inherited, trace_context, valid_id
 from .loop_jobs import LOOP_ID_PATTERN, LoopCaps, LoopJobBusy, LoopJobNotFound, LoopJobs, NoPendingApproval
 
@@ -277,6 +278,13 @@ def execute(req: ExecuteRequest, request: Request, _: None = Depends(_auth)):
             result = ag.execute_task(req.task, req.context, req.use_plugins)
     except (MakiValidationError, ValueError) as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except InterceptorBlocked as e:
+        # A policy decision of the operator's own interceptors: say so (403), with the reason they wrote.
+        logger.warning("[trace=%s] blocked by an interceptor: %s", trace_id, e)
+        raise HTTPException(status_code=403, detail=str(e))
+    except InterceptorError as e:
+        logger.error("[trace=%s] interceptor failure: %s", trace_id, e)
+        raise HTTPException(status_code=500, detail="An interceptor failed; the request was not processed")
     except MakiTimeoutError as e:
         logger.error("[trace=%s] backend timeout: %s", trace_id, e)
         raise HTTPException(status_code=504, detail="Agent backend timed out")
@@ -307,6 +315,11 @@ def stream(req: ExecuteRequest, request: Request, _: None = Depends(_auth)):
     ag: Agent = request.app.state.agent
     trace_id = getattr(request.state, "trace_id", None)
     parent_span = getattr(request.state, "parent_span", None)
+    chain = getattr(ag, "_chain", None)
+    if callable(chain) and chain().has_after_model:
+        # Streaming cannot check a response that has already left; refusing is the fail-closed answer.
+        raise HTTPException(status_code=409, detail="Streaming is off: this agent has interceptors that check "
+                                                    "responses (after_model). Use /execute.")
 
     def _sse():
         # The generator runs on pool threads that copy the context per step; the task span opens during this

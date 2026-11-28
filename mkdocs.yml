@@ -52,6 +52,7 @@ nav:
       - Evaluating models: eval.md
       - Run traces: trace.md
       - Checkpoints and resume: checkpoint.md
+      - Interceptors: middleware.md
       - Serving agents: serving.md
       - Running in production: production.md
   - Reference:

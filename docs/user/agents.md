@@ -20,7 +20,7 @@ print(agent.execute_task("Review this design: a plugin system with file access."
 
 With `stateful=True` the agent keeps token-budgeted conversation history between tasks. To send that history as chat messages, or to cap plugin results and stored history, pass a `MemoryPolicy`; see [Agent memory](agent-memory.md).
 
-`AgentManager.add_agent()` accepts the same options as `Agent` (`stateful`, `allow_dangerous_tools`, `memory`, `tool_policy`, `callbacks`), so a manager-created agent needs no setup afterwards:
+`AgentManager.add_agent()` accepts the same options as `Agent` (`stateful`, `allow_dangerous_tools`, `memory`, `tool_policy`, `callbacks`, `trace`, `middleware`), so a manager-created agent needs no setup afterwards:
 
 ```python
 manager.add_agent("Researcher", role="researcher", stateful=True,
@@ -81,6 +81,12 @@ By default `execute_task` sends one blocking request. For tasks that may exceed 
 agent = Agent(name="Ranker", maki_instance=llm, role="content ranker", use_streaming=True)
 result = agent.execute_task("Rank these 50 articles by relevance: ...")
 ```
+
+## Run control
+
+- `Agent(trace="runs.jsonl")` records every task, model round and tool call; see [Run traces](trace.md).
+- `Agent(checkpoint="agent.db")` saves state after each task and tool round, and `agent.resume()` continues a killed run; see [Checkpoints and resume](checkpoint.md).
+- `Agent(middleware=[...])` runs interceptors that can change or block every model and tool call, fail-closed; see [Interceptors](middleware.md).
 
 ## Tools
 

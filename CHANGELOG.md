@@ -6,8 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-11-28
+
+Interceptors: rules that see every model and tool call and can change or block it, fail-closed.
+
 ### Added
+- Interceptors (`maki.middleware`): `Agent(middleware=[...])` runs `Interceptor` objects around every model call and tool call: `before_model`, `after_model` and `before_tool` can change or `Block` what they see. Unlike callbacks they fail closed: a hook that raises stops the call (a blocked tool call is reported to the model as a tool result with the reason and a note not to retry; a blocked model call raises `InterceptorBlocked`, a failing hook `InterceptorError`). They run before the agent's own tool checks, so they can narrow but never widen what a tool may do. Built-ins `Redact`, `DenyTools`, `MaxArgChars`, also selectable by name in the `maki serve` YAML (`middleware:`; nothing is imported from the config). Over `maki serve`, a blocked model call answers 403 with the interceptor's reason, a failing interceptor 500, and `/stream` answers 409 when an interceptor checks responses. `AgentManager.add_agent(..., middleware=)`. Docs: `docs/user/middleware.md`
 - Links to the Learning course (https://bowlofdata.net/learning/, code in https://github.com/BowlOfData/maki-learning) in the README, the docs home and quickstart, the landing page, and the PyPI project URLs
+
+### Changed
+- The model span of a tool loop is now closed when the model call fails (`on_model_end(None, None)`), as it already was for plain tasks
 
 ## [0.6.1] - 2026-11-11
 
