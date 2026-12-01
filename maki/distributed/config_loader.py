@@ -22,6 +22,9 @@ middleware:                  # optional; built-in interceptors, fail closed (red
   - redact
   - deny_tools: {deny: ["file_writer__*"]}
   - max_arg_chars: 4000
+approvals:                   # optional; a person approves tool calls over HTTP (GET/POST /approvals)
+  tools: ["file_writer__*"]  # optional glob patterns; default: the methods plugins mark as dangerous
+  timeout: 600               # optional; seconds a call waits for a person before it is refused (default 600)
 memory:                     # optional; limits on what the agent keeps and sends
   history_mode: messages    # text (default) | messages: prior turns as structured chat history
   token_budget: 4096        # stateful conversation budget, in estimated tokens
@@ -64,6 +67,7 @@ loop:                       # optional caps for remote loops
   max_tokens: 200000        # optional cap on a loop's token budget (maker + judge); default none
   loop_dir_base: ~/.maki/loops
   retention_days: 14        # finished loops older than this are deleted (null = keep all)
+  require_approval: false   # true: a person (approver key) approves every remote loop before each iteration
 
 Install optional dependencies before use:
     pip install "maki-framework[distributed]"
@@ -203,6 +207,13 @@ def _agent_from_cfg(cfg: dict) -> Agent:
         middleware = build_interceptors(cfg.get("middleware"))  # also before the backend: fail fast
     except ValueError as exc:
         raise ValueError(f"Invalid 'middleware' section: {exc}") from exc
+    approval = _approval_from_cfg(cfg.get("approvals"))
+    if approval is not None and approval.tools is None and not cfg.get("allow_dangerous_tools", False):
+        raise ValueError("Invalid 'approvals' section: it covers the dangerous methods, but "
+                         "allow_dangerous_tools is false, so they never run and nobody would ever be asked. "
+                         "Set allow_dangerous_tools: true, or list the tools to approve under 'tools'")
+    if approval is not None:
+        middleware.append(approval)  # last: deny rules refuse a call before anyone is asked about it
 
     backend = _build_fallback(_build_backend(cfg), cfg)
     agent = Agent(
@@ -226,6 +237,30 @@ def _agent_from_cfg(cfg: dict) -> Agent:
     return agent
 
 
+_APPROVAL_KEYS = {"tools", "timeout"}
+
+
+def _approval_from_cfg(section: Any) -> Any:
+    """A ToolApproval answered over HTTP (an in-memory store), or None without an ``approvals:`` section."""
+    if section is None or section is False:
+        return None
+    if section is True:
+        section = {}
+    if not isinstance(section, dict):
+        raise ValueError("Invalid 'approvals' section: a mapping with optional 'tools' and 'timeout'")
+    unknown = sorted(set(section) - _APPROVAL_KEYS)
+    if unknown:
+        raise ValueError(f"Unknown key(s) in 'approvals': {', '.join(map(str, unknown))}. "
+                         f"Valid keys: {', '.join(sorted(_APPROVAL_KEYS))}")
+    from ..agents.approvals import InMemoryApprovalStore
+    from ..tool_approval import ToolApproval
+    try:
+        return ToolApproval(store=InMemoryApprovalStore(), tools=section.get("tools"),
+                            timeout=section.get("timeout", 600), poll_interval=0.5)
+    except ValueError as exc:
+        raise ValueError(f"Invalid 'approvals' section: {exc}") from exc
+
+
 def _trace_from_cfg(value: Any) -> Optional[str]:
     if value in (None, False, ""):
         return None
@@ -246,7 +281,7 @@ def load_agent_from_config(path: str) -> Agent:
 
 
 _JUDGE_KEYS = {"backend", "model", "base_url", "temperature", "instructions"}  # think/json are forced
-_LOOP_KEYS = {"max_iterations", "max_seconds", "max_tokens", "loop_dir_base", "retention_days"}
+_LOOP_KEYS = {"max_iterations", "max_seconds", "max_tokens", "loop_dir_base", "retention_days", "require_approval"}
 
 
 def _judge_from_cfg(agent_name: str, section: dict) -> Agent:
@@ -275,6 +310,10 @@ def _caps_from_cfg(section: dict) -> LoopCaps:
         kwargs["max_tokens"] = section["max_tokens"]
     if "retention_days" in section:
         kwargs["retention_days"] = None if section["retention_days"] is None else float(section["retention_days"])
+    if "require_approval" in section:
+        if not isinstance(section["require_approval"], bool):
+            raise ValueError("'loop.require_approval' must be true or false")
+        kwargs["require_approval"] = section["require_approval"]
     if section.get("loop_dir_base"):
         kwargs["loop_dir_base"] = os.path.abspath(os.path.expanduser(str(section["loop_dir_base"])))
     return LoopCaps(**kwargs)

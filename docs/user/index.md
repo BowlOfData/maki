@@ -22,6 +22,7 @@ pip install maki-framework
 - **Run traces.** `Agent(trace="runs.jsonl")` records every task, model round and tool call; `maki trace show` prints the tree, across `maki serve` too; see [Run traces](trace.md).
 - **Checkpoints.** `Agent(checkpoint="agent.db")` saves state after every task and tool round; `agent.resume()` continues a killed run without re-running finished tools; see [Checkpoints and resume](checkpoint.md).
 - **Interceptors.** `Agent(middleware=[Redact(), DenyTools(...)])` can change or block every model and tool call, fail-closed; also from the server YAML; see [Interceptors](middleware.md).
+- **A person approves.** `ToolApproval` holds dangerous tool calls until someone says yes, in the terminal, from another process (`maki approvals`) or over HTTP on `maki serve`, where approvers hold their own key; see [Asking a person](middleware.md#asking-a-person-toolapproval).
 - **Skills.** Agents load Agent Skills (`SKILL.md` folders shared with Claude Code and Codex) only when a task needs them, so small context windows stay small; see [Skills](skills.md).
 - **Memory that stays useful.** An opt-in `MemoryPolicy` shortens old turns, pins the facts that must never be lost and clips oversized tool output, so long conversations keep giving correct answers; see [Agent memory](agent-memory.md).
 
@@ -46,4 +47,5 @@ pip install maki-framework
 | See what an agent did, step by step | [Run traces](trace.md) |
 | Pick a killed run back up | [Checkpoints and resume](checkpoint.md) |
 | Mask secrets, forbid or cap tools | [Interceptors](middleware.md) |
+| Have a person approve tool calls or loop steps | [Asking a person](middleware.md#asking-a-person-toolapproval) |
 | Expose an agent over HTTP | [Serving agents](serving.md) |

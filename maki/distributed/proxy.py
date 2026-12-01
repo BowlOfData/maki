@@ -41,9 +41,10 @@ from typing import Any, Callable, Dict, Generator, List, Optional, Sequence, Uni
 from ..agents.loop import Decision, Requirement
 from ..aio import aiterate, run_in_thread
 from ..connector import Connector
-from ..exceptions import MakiAPIError, MakiNetworkError, MakiTimeoutError
+from ..exceptions import MakiAPIError, MakiNetworkError, MakiTimeoutError, error_for_status
 from .circuit_breaker import CircuitBreaker, CircuitState
 from .loop_jobs import LOOP_ID_PATTERN
+from .task_jobs import APPROVAL_ID_PATTERN, TASK_ID_PATTERN
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,9 @@ class AgentProxy:
         recovery_timeout:   Seconds before a HALF_OPEN probe is attempted.
         ssl_verify:         True (default), False, or path to a CA-bundle file.
         cert:               Client certificate: path string or (certfile, keyfile) tuple.
+        approver_key:       Bearer token for :meth:`list_approvals`, :meth:`answer_approval` and
+                            :meth:`approve_loop` on a server started with an approver key
+                            (``MAKI_APPROVER_KEY``); tasks and loops still use *api_key*.
     """
 
     def __init__(
@@ -96,9 +100,14 @@ class AgentProxy:
         recovery_timeout: float = 60.0,
         ssl_verify: Union[bool, str] = True,
         cert: Optional[Any] = None,
+        approver_key: Optional[str] = None,
     ) -> None:
         self.endpoint = endpoint.rstrip("/")
         self._api_key = api_key
+        self._approver_key = approver_key  # sent instead of api_key to approval calls (servers with MAKI_APPROVER_KEY)
+        self.approvals = False      # set by connect(): the server asks a person before some tool calls
+        self.poll_interval = 1.0    # seconds between looks at a task on such a server
+        self.poll_retries = 5       # failed looks in a row before giving up on that task
         self._timeout = timeout
         self._circuit_breaker = CircuitBreaker(
             failure_threshold=failure_threshold,
@@ -125,10 +134,12 @@ class AgentProxy:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _headers(self, trace_id: Optional[str] = None, parent_span: Optional[str] = None) -> dict:
+    def _headers(self, trace_id: Optional[str] = None, parent_span: Optional[str] = None,
+                 key: Optional[str] = None) -> dict:
         h: dict = {}
-        if self._api_key:
-            h["Authorization"] = f"Bearer {self._api_key}"
+        key = key or self._api_key
+        if key:
+            h["Authorization"] = f"Bearer {key}"
         if trace_id:
             h[TRACE_HEADER] = trace_id
             if parent_span:
@@ -178,6 +189,7 @@ class AgentProxy:
         self.name = data.get("name", "")
         self.role = data.get("role", "")
         self.plugins = {p: None for p in data.get("plugins", [])}
+        self.approvals = bool(data.get("approvals", False))
         self._connected = True
         logger.info("AgentProxy connected: %s at %s", self.name, self.endpoint)
 
@@ -214,6 +226,8 @@ class AgentProxy:
         if context:
             payload["context"] = context
 
+        if getattr(self, "approvals", False):
+            return self._execute_via_tasks(payload, request_trace, parent_span)
         try:
             r = self._post("/execute", payload, trace_id=request_trace, parent_span=parent_span)
             self._circuit_breaker.record_success()
@@ -224,6 +238,65 @@ class AgentProxy:
         except _RETRYABLE:
             self._circuit_breaker.record_failure()
             raise
+
+    def _execute_via_tasks(self, payload: dict, trace_id: Optional[str], parent_span: Optional[str]) -> str:
+        """For a server that asks a person before some tool calls: submit to ``/tasks`` and poll until done.
+
+        No request stays open while a person decides. Pending approvals are logged once each; answer them with
+        :meth:`list_approvals` / :meth:`answer_approval`, or on the server side.
+        """
+        try:
+            r = self._post("/tasks", payload, trace_id=trace_id, parent_span=parent_span)
+            self._circuit_breaker.record_success()
+        except _RETRYABLE:
+            self._circuit_breaker.record_failure()
+            raise
+        body = r.json()
+        task_id = body.get("task_id")
+        if not isinstance(task_id, str) or not TASK_ID_PATTERN.fullmatch(task_id):
+            raise MakiAPIError(f"server returned an unusable task id: {task_id!r}")
+        self.last_trace_id = body.get("trace_id", trace_id)
+        announced: set = set()
+        failures = 0
+        while True:
+            try:
+                view = self._get(f"/tasks/{task_id}", trace_id=self.last_trace_id).json()
+                failures = 0
+            except _RETRYABLE as exc:
+                # The task runs on regardless. Retrying here is safe; raising a retryable error is not, because
+                # execute_task_with_retry would submit the task again and its tools could run twice.
+                failures += 1
+                if failures > self.poll_retries:
+                    raise MakiAPIError(f"lost contact with remote task {task_id} ({exc}); it may still be running, "
+                                       f"see GET /tasks/{task_id}") from exc
+                time.sleep(self.poll_interval)
+                continue
+            status = view.get("status")
+            if status == "done":
+                return view.get("result") or ""
+            if status == "failed":
+                error = view.get("error") or {}
+                raw = error.get("status")
+                code = raw if isinstance(raw, int) and not isinstance(raw, bool) and 400 <= raw < 600 else 500
+                raise error_for_status(code, f"remote task failed ({code}): {error.get('detail', '')}")
+            for pending in view.get("approvals") or ():
+                if isinstance(pending, dict) and pending.get("id") not in announced:
+                    announced.add(pending.get("id"))
+                    logger.info("AgentProxy '%s': waiting for approval of %s", self.name, pending.get("summary"))
+            time.sleep(self.poll_interval)
+
+    def list_approvals(self) -> List[dict]:
+        """Tool calls waiting for a person on the server: ``[{id, summary, requested_at, task_id}]``.
+        Sends ``approver_key`` when the proxy has one (a server with an approver key requires it)."""
+        r = self._http.get(self._url("/approvals"), headers=self._headers(key=self._approver_key))
+        return r.json().get("approvals", [])
+
+    def answer_approval(self, approval_id: str, approve: bool, note: str = "") -> dict:
+        """Approve or refuse one waiting tool call on the server; a refusal's *note* goes to the model."""
+        if not isinstance(approval_id, str) or not APPROVAL_ID_PATTERN.fullmatch(approval_id):
+            raise ValueError(f"not an approval id: {approval_id!r}")  # it becomes part of the URL path
+        return self._http.post(self._url(f"/approvals/{approval_id}"), json={"approve": bool(approve), "note": note},
+                               headers=self._headers(key=self._approver_key)).json()
 
     def astream_task(self, task: str, context: Optional[Dict] = None, use_plugins: bool = False,
                      trace_id: Optional[str] = None):
@@ -412,7 +485,7 @@ class AgentProxy:
             MakiAPIError: 404 unknown loop, 409 nothing pending.
         """
         snapshot = self._loop_call("post", f"/loop/{self._check_loop_id(loop_id)}/approval",
-                                   {"approve": bool(approve), "note": note})
+                                   {"approve": bool(approve), "note": note}, key=self._approver_key)
         if not resume:
             return snapshot
         return self.resume_loop(loop_id, on_iteration=on_iteration)
@@ -440,13 +513,16 @@ class AgentProxy:
             return {"id": req.id, "text": req.text}
         return req
 
-    def _loop_call(self, method: str, path: str, payload: Optional[dict] = None) -> dict:
-        if not self._connected:
+    def _loop_call(self, method: str, path: str, payload: Optional[dict] = None, key: Optional[str] = None) -> dict:
+        # With a *key* (the approver key) the call needs no /info: an approver may hold no task key at all.
+        if not self._connected and key is None:
             self.connect()
         if not self._circuit_breaker.allow_request():
             raise MakiNetworkError(f"Circuit breaker OPEN for {self.endpoint}: agent is temporarily unavailable")
         try:
-            if method == "post":
+            if method == "post" and key is not None:
+                r = self._http.post(self._url(path), json=payload or {}, headers=self._headers(key=key))
+            elif method == "post":
                 r = self._post(path, payload or {})
             elif method == "delete":
                 r = self._delete(path)

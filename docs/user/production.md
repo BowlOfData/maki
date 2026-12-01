@@ -442,6 +442,7 @@ Anyone holding the server key can make the agent do whatever its plugins allow.
 - Keep `plugins:` to what the use case needs.
 - Leave `allow_dangerous_tools` off (the default). It lets the model call file-writing, FTP and trading methods.
 - Add a `middleware:` section to `agent.yaml` for rules of your own: `redact` keeps credential-looking query parameters (and patterns you add) away from the model, `deny_tools` blocks tools by name, `max_arg_chars` caps tool arguments. They fail closed; see [Interceptors](middleware.md). Note that `redact` turns `/stream` off (409), because a streamed answer cannot be checked before it leaves.
+- If the agent must write files or trade, add `approvals:` so a person approves each such call over HTTP (`GET/POST /approvals`), and set `MAKI_APPROVER_KEY` so only the people who approve hold the key for it; see [Approval on a server](middleware.md#approval-on-a-server).
 - Plugins that browse the web or read files act on the **server's** network and files; run the service as the unprivileged user from Step 1 and give it access only to the folders it needs.
 - `/docs`, `/redoc` and `/openapi.json` are switched off automatically when a server key is set.
 

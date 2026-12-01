@@ -55,15 +55,9 @@ import uuid
 from typing import Any, Dict, List, Literal, Optional, Union
 
 from ..agents.agent import Agent
-from ..exceptions import (
-    MakiAPIError,
-    MakiError,
-    MakiNetworkError,
-    MakiTimeoutError,
-    MakiValidationError,
-)
-from ..middleware import InterceptorBlocked, InterceptorError
 from ..trace import PARENT_SPAN_HEADER, TRACE_HEADER, set_inherited, trace_context, valid_id
+from .task_jobs import (APPROVAL_ID_PATTERN, MAX_NOTE_CHARS, TASK_ID_PATTERN, NoSuchApproval, TaskJobs,
+                        TaskQueueFull, classify_task_error)
 from .loop_jobs import LOOP_ID_PATTERN, LoopCaps, LoopJobBusy, LoopJobNotFound, LoopJobs, NoPendingApproval
 
 logger = logging.getLogger(__name__)
@@ -165,6 +159,20 @@ class LoopRequest(BaseModel):
     require_approval: bool = False
 
 
+class ToolApprovalAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    approve: bool
+    note: str = ""
+
+    @field_validator("note")
+    @classmethod
+    def note_short(cls, v: str) -> str:
+        if len(v) > MAX_NOTE_CHARS:
+            raise ValueError(f"note must be at most {MAX_NOTE_CHARS} characters")
+        return v
+
+
 class LoopApprovalRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -226,6 +234,23 @@ def _auth(
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+def _approver_auth(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(_bearer),
+) -> None:
+    """Auth for the endpoints that decide approvals: ``/approvals`` (tool calls) and ``/loop/{id}/approval``.
+    With an approver key, only that key is accepted there: the key that submits tasks and loops cannot approve
+    them. Without one, the server's API key (if any) is used, as everywhere."""
+    approver_key: Optional[str] = request.app.state.approver_key
+    if approver_key is None:
+        _auth(request, credentials)
+        return
+    if credentials is None or not secrets.compare_digest(
+        credentials.credentials.encode("utf-8"), approver_key.encode("utf-8")
+    ):
+        raise HTTPException(status_code=401, detail="Unauthorized: approvals need the approver key")
+
+
 # ------------------------------------------------------------------
 # Health / info
 # ------------------------------------------------------------------
@@ -255,6 +280,7 @@ def info(request: Request, _: None = Depends(_auth)):
         "plugins": list(ag.plugins.keys()),
         "backend": type(ag.maki).__name__,
         "model": getattr(ag.maki, "model", None),
+        "approvals": request.app.state.task_jobs.approval is not None,
     }
 
 
@@ -267,6 +293,7 @@ def info(request: Request, _: None = Depends(_auth)):
 def execute(req: ExecuteRequest, request: Request, _: None = Depends(_auth)):
     ag: Agent = request.app.state.agent
     trace_id: str = getattr(request.state, "trace_id", str(uuid.uuid4()))
+    _refuse_when_approvals(request)
     t0 = time.time()
     logger.debug("[trace=%s] executing task for agent '%s'", trace_id, ag.name)
     # Client input errors echo the validation message (it describes the
@@ -276,30 +303,13 @@ def execute(req: ExecuteRequest, request: Request, _: None = Depends(_auth)):
     try:
         with trace_context(trace_id, getattr(request.state, "parent_span", None)):
             result = ag.execute_task(req.task, req.context, req.use_plugins)
-    except (MakiValidationError, ValueError) as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    except InterceptorBlocked as e:
-        # A policy decision of the operator's own interceptors: say so (403), with the reason they wrote.
-        logger.warning("[trace=%s] blocked by an interceptor: %s", trace_id, e)
-        raise HTTPException(status_code=403, detail=str(e))
-    except InterceptorError as e:
-        logger.error("[trace=%s] interceptor failure: %s", trace_id, e)
-        raise HTTPException(status_code=500, detail="An interceptor failed; the request was not processed")
-    except MakiTimeoutError as e:
-        logger.error("[trace=%s] backend timeout: %s", trace_id, e)
-        raise HTTPException(status_code=504, detail="Agent backend timed out")
-    except MakiNetworkError as e:
-        logger.error("[trace=%s] backend unreachable: %s", trace_id, e)
-        raise HTTPException(status_code=502, detail="Agent backend unavailable")
-    except MakiAPIError as e:
-        logger.error("[trace=%s] backend API error: %s", trace_id, e)
-        raise HTTPException(status_code=400, detail="Agent backend rejected the request")
-    except MakiError:
-        logger.exception("[trace=%s] agent error", trace_id)
-        raise HTTPException(status_code=500, detail="Internal agent error")
-    except Exception:
-        logger.exception("[trace=%s] unexpected error", trace_id)
-        raise HTTPException(status_code=500, detail="Internal server error")
+    except Exception as e:
+        status, detail = classify_task_error(e)  # shared with /tasks, so both answer a failure the same way
+        if status < 500:
+            logger.warning("[trace=%s] task refused (%s): %s", trace_id, status, e)
+        else:
+            logger.error("[trace=%s] task failed (%s): %s", trace_id, status, e, exc_info=True)
+        raise HTTPException(status_code=status, detail=detail)
     elapsed = round(time.time() - t0, 3)
     logger.debug("[trace=%s] task completed in %.3fs", trace_id, elapsed)
     return {
@@ -310,11 +320,70 @@ def execute(req: ExecuteRequest, request: Request, _: None = Depends(_auth)):
     }
 
 
+def _refuse_when_approvals(request: Request) -> None:
+    """A task that waits for a person must not hold this request open: send the caller to /tasks."""
+    if request.app.state.task_jobs.approval is not None:
+        raise HTTPException(status_code=409, detail="This agent asks a person before some tool calls; submit the "
+                                                    "task with POST /tasks and poll GET /tasks/{id} (AgentProxy "
+                                                    "does this by itself)")
+
+
+@router.post("/tasks", status_code=202)
+def submit_task(req: ExecuteRequest, request: Request, _: None = Depends(_auth)):
+    """Run a task in the background; poll ``GET /tasks/{task_id}`` for the result."""
+    trace_id: str = getattr(request.state, "trace_id", str(uuid.uuid4()))
+    try:
+        job = request.app.state.task_jobs.submit(req.task, req.context, req.use_plugins, trace_id,
+                                                 getattr(request.state, "parent_span", None))
+    except TaskQueueFull as e:
+        raise HTTPException(status_code=503, detail=f"Too many tasks waiting ({e}); retry later")
+    return {"task_id": job.task_id, "status": job.status, "trace_id": trace_id}
+
+
+@router.get("/tasks/{task_id}")
+def get_task(task_id: str, request: Request, _: None = Depends(_auth)):
+    """A task's status; ``result`` when done, ``error`` ({status, detail}) when failed, and the pending
+    ``approvals`` while it waits for a person."""
+    view = request.app.state.task_jobs.view(task_id) if TASK_ID_PATTERN.fullmatch(task_id) else None
+    if view is None:
+        raise HTTPException(status_code=404, detail="Task not found")
+    return view
+
+
+def _approvals(request: Request) -> TaskJobs:
+    jobs: TaskJobs = request.app.state.task_jobs
+    if jobs.approval is None:
+        raise HTTPException(status_code=404, detail="Tool approval is not enabled on this server")
+    return jobs
+
+
+@router.get("/approvals")
+def list_approvals(request: Request, _: None = Depends(_approver_auth)):
+    """Tool calls waiting for a person: ``[{id, summary, requested_at, task_id}]``."""
+    return {"approvals": _approvals(request).pending_approvals()}
+
+
+@router.post("/approvals/{approval_id}")
+def answer_approval(approval_id: str, req: ToolApprovalAnswer, request: Request,
+                    _: None = Depends(_approver_auth)):
+    """Approve or refuse one waiting tool call; a refusal's ``note`` is passed to the model."""
+    jobs = _approvals(request)
+    if not APPROVAL_ID_PATTERN.fullmatch(approval_id):
+        raise HTTPException(status_code=404, detail="Approval not found")
+    try:
+        return jobs.answer(approval_id, req.approve, req.note)
+    except (NoSuchApproval, KeyError):
+        raise HTTPException(status_code=404, detail="Approval not found or already answered")
+    except ValueError:
+        raise HTTPException(status_code=409, detail="The call changed since it was listed; list it again")
+
+
 @router.post("/stream")
 def stream(req: ExecuteRequest, request: Request, _: None = Depends(_auth)):
     ag: Agent = request.app.state.agent
     trace_id = getattr(request.state, "trace_id", None)
     parent_span = getattr(request.state, "parent_span", None)
+    _refuse_when_approvals(request)
     chain = getattr(ag, "_chain", None)
     if callable(chain) and chain().has_after_model:
         # Streaming cannot check a response that has already left; refusing is the fail-closed answer.
@@ -471,7 +540,7 @@ def loop_resume(loop_id: str, request: Request, req: Optional[LoopResumeRequest]
 
 
 @router.post("/loop/{loop_id}/approval")
-def loop_approval(loop_id: str, req: LoopApprovalRequest, request: Request, _: None = Depends(_auth)):
+def loop_approval(loop_id: str, req: LoopApprovalRequest, request: Request, _: None = Depends(_approver_auth)):
     jobs = _jobs(request)
     loop_id = _loop_id(loop_id)
     try:
@@ -550,8 +619,18 @@ def _framework_version() -> str:
     return __version__
 
 
+def _store_approval(agent: Agent) -> Any:
+    """The agent's store-backed ToolApproval, if it has one: it enables /approvals and sends tasks to /tasks."""
+    from ..tool_approval import ToolApproval
+    for interceptor in getattr(agent, "middleware", None) or ():
+        if isinstance(interceptor, ToolApproval) and interceptor.store is not None:
+            return interceptor
+    return None
+
+
 def create_app(agent: Agent, api_key: Optional[str] = None, judge: Optional[Agent] = None,
-               loop_caps: Optional[LoopCaps] = None, max_body_bytes: int = DEFAULT_BODY_LIMIT) -> FastAPI:
+               loop_caps: Optional[LoopCaps] = None, max_body_bytes: int = DEFAULT_BODY_LIMIT,
+               approver_key: Optional[str] = None) -> FastAPI:
     """
     Build and return a FastAPI application wrapping *agent*.
 
@@ -564,6 +643,9 @@ def create_app(agent: Agent, api_key: Optional[str] = None, judge: Optional[Agen
         loop_caps: Operator limits for remote loops (iterations, wall-clock, storage).
         max_body_bytes: Largest request body accepted anywhere (413 beyond it; ``/loop`` has its own,
                    smaller limit). Default 4 MiB.
+        approver_key: If set, ``GET/POST /approvals`` and ``POST /loop/{id}/approval`` accept only this Bearer
+                   token, and ``api_key`` is not accepted there, so a caller cannot approve its own tool calls
+                   or loop iterations. Must differ from ``api_key``.
 
     With an ``api_key`` the interactive API docs (``/docs``, ``/redoc``, ``/openapi.json``) are switched
     off, since they are served without authentication; without one they stay on for development.
@@ -573,9 +655,16 @@ def create_app(agent: Agent, api_key: Optional[str] = None, judge: Optional[Agen
     docs: Dict[str, Any] = {} if api_key is None else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(title="Maki Agent Server", version=_framework_version(), **docs)
     app.state.agent = agent
+    if approver_key is not None and not approver_key:
+        raise ValueError("approver_key must be a non-empty string or None")
+    if approver_key is not None and api_key is not None and secrets.compare_digest(
+            approver_key.encode("utf-8"), api_key.encode("utf-8")):
+        raise ValueError("approver_key must differ from api_key: with the same key a caller approves its own calls")
     app.state.api_key = api_key
+    app.state.approver_key = approver_key
     app.state.loop_jobs = LoopJobs(agent, judge, loop_caps) if judge is not None else None
     app.state.loop_heartbeat_seconds = 15.0
+    app.state.task_jobs = TaskJobs(agent, _store_approval(agent))
 
     app.add_middleware(_TracingMiddleware)
     app.add_middleware(_BodyLimitMiddleware, max_bytes=max_body_bytes, prefix="/")
