@@ -40,7 +40,7 @@ jobs:
           cp -r www/. _site/
           cp -r site _site/docs
       - name: Upload site artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@v5
         with:
           path: _site
       - name: Deploy to GitHub Pages
