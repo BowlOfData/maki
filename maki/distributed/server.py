@@ -238,8 +238,9 @@ def _approver_auth(
     request: Request,
     credentials: Optional[HTTPAuthorizationCredentials] = Security(_bearer),
 ) -> None:
-    """Auth for ``/approvals``. With an approver key, only that key is accepted there: the key that submits
-    tasks cannot approve their tool calls. Without one, the server's API key (if any) is used, as everywhere."""
+    """Auth for the endpoints that decide approvals: ``/approvals`` (tool calls) and ``/loop/{id}/approval``.
+    With an approver key, only that key is accepted there: the key that submits tasks and loops cannot approve
+    them. Without one, the server's API key (if any) is used, as everywhere."""
     approver_key: Optional[str] = request.app.state.approver_key
     if approver_key is None:
         _auth(request, credentials)
@@ -247,7 +248,7 @@ def _approver_auth(
     if credentials is None or not secrets.compare_digest(
         credentials.credentials.encode("utf-8"), approver_key.encode("utf-8")
     ):
-        raise HTTPException(status_code=401, detail="Unauthorized: /approvals needs the approver key")
+        raise HTTPException(status_code=401, detail="Unauthorized: approvals need the approver key")
 
 
 # ------------------------------------------------------------------
@@ -539,7 +540,7 @@ def loop_resume(loop_id: str, request: Request, req: Optional[LoopResumeRequest]
 
 
 @router.post("/loop/{loop_id}/approval")
-def loop_approval(loop_id: str, req: LoopApprovalRequest, request: Request, _: None = Depends(_auth)):
+def loop_approval(loop_id: str, req: LoopApprovalRequest, request: Request, _: None = Depends(_approver_auth)):
     jobs = _jobs(request)
     loop_id = _loop_id(loop_id)
     try:
@@ -642,8 +643,9 @@ def create_app(agent: Agent, api_key: Optional[str] = None, judge: Optional[Agen
         loop_caps: Operator limits for remote loops (iterations, wall-clock, storage).
         max_body_bytes: Largest request body accepted anywhere (413 beyond it; ``/loop`` has its own,
                    smaller limit). Default 4 MiB.
-        approver_key: If set, ``GET/POST /approvals`` accept only this Bearer token, and ``api_key`` is not
-                   accepted there, so a caller cannot approve its own tool calls. Must differ from ``api_key``.
+        approver_key: If set, ``GET/POST /approvals`` and ``POST /loop/{id}/approval`` accept only this Bearer
+                   token, and ``api_key`` is not accepted there, so a caller cannot approve its own tool calls
+                   or loop iterations. Must differ from ``api_key``.
 
     With an ``api_key`` the interactive API docs (``/docs``, ``/redoc``, ``/openapi.json``) are switched
     off, since they are served without authentication; without one they stay on for development.

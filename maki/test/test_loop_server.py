@@ -41,10 +41,10 @@ class LoopServerBase(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def client(self, maker=None, judge_replies=(ALL_PASS,), judge=True, api_key=None):
+    def client(self, maker=None, judge_replies=(ALL_PASS,), judge=True, api_key=None, approver_key=None):
         maker = maker or FakeAgent(["draft"])
         judge_agent = FakeAgent(list(judge_replies), stateful=False) if judge else None
-        app = create_app(maker, api_key=api_key, judge=judge_agent, loop_caps=self.caps)
+        app = create_app(maker, api_key=api_key, judge=judge_agent, loop_caps=self.caps, approver_key=approver_key)
         app.state.loop_heartbeat_seconds = 0.2
         return TestClient(app), app
 
@@ -280,6 +280,42 @@ class AuthTests(LoopServerBase):
         r = client.post("/loop", json=BODY, headers=headers)
         self.assertEqual(r.status_code, 202)
         self.finish(app, r.json()["id"])
+
+
+class ApproverKeyTests(LoopServerBase):
+    """With an approver key, the key that starts a loop cannot approve its iterations."""
+
+    TASK = {"Authorization": "Bearer task-key"}
+    APPROVER = {"Authorization": "Bearer approver-key"}
+
+    def test_only_the_approver_key_answers_a_loop_gate(self):
+        client, app = self.client(FakeAgent(["a"]), (ALL_PASS,), api_key="task-key", approver_key="approver-key")
+        loop_id = client.post("/loop", json={**BODY, "require_approval": True}, headers=self.TASK).json()["id"]
+        self.finish(app, loop_id)
+        self.assertEqual(client.get(f"/loop/{loop_id}", headers=self.TASK).json()["status"], "suspended")
+        answer = {"approve": True}
+        self.assertEqual(client.post(f"/loop/{loop_id}/approval", json=answer, headers=self.TASK).status_code, 401)
+        self.assertEqual(client.post(f"/loop/{loop_id}/approval", json=answer).status_code, 401)
+        still = client.get(f"/loop/{loop_id}", headers=self.TASK).json()
+        self.assertIsNotNone(still["pending_approval"])  # the caller's attempt changed nothing
+        r = client.post(f"/loop/{loop_id}/approval", json=answer, headers=self.APPROVER)
+        self.assertEqual((r.status_code, r.json()["pending_approval"]), (200, None))
+        self.assertEqual(client.post(f"/loop/{loop_id}/resume", headers=self.TASK).status_code, 202)
+        self.finish(app, loop_id)
+        self.assertEqual(client.get(f"/loop/{loop_id}", headers=self.TASK).json()["status"], "succeeded")
+
+    def test_the_approver_key_does_not_start_or_steer_loops(self):
+        client, _ = self.client(api_key="task-key", approver_key="approver-key")
+        self.assertEqual(client.post("/loop", json=BODY, headers=self.APPROVER).status_code, 401)
+        self.assertEqual(client.get("/loop", headers=self.APPROVER).status_code, 401)
+        self.assertEqual(client.delete("/loop/loop-0123456789ab", headers=self.APPROVER).status_code, 401)
+
+    def test_without_an_approver_key_the_api_key_still_answers(self):
+        client, app = self.client(FakeAgent(["a"]), (ALL_PASS,), api_key="task-key")
+        loop_id = client.post("/loop", json={**BODY, "require_approval": True}, headers=self.TASK).json()["id"]
+        self.finish(app, loop_id)
+        r = client.post(f"/loop/{loop_id}/approval", json={"approve": True}, headers=self.TASK)
+        self.assertEqual(r.status_code, 200)
 
 
 if __name__ == "__main__":

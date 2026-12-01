@@ -86,8 +86,9 @@ class AgentProxy:
         recovery_timeout:   Seconds before a HALF_OPEN probe is attempted.
         ssl_verify:         True (default), False, or path to a CA-bundle file.
         cert:               Client certificate: path string or (certfile, keyfile) tuple.
-        approver_key:       Bearer token for :meth:`list_approvals` / :meth:`answer_approval` on a server
-                            started with an approver key (``MAKI_APPROVER_KEY``); tasks still use *api_key*.
+        approver_key:       Bearer token for :meth:`list_approvals`, :meth:`answer_approval` and
+                            :meth:`approve_loop` on a server started with an approver key
+                            (``MAKI_APPROVER_KEY``); tasks and loops still use *api_key*.
     """
 
     def __init__(
@@ -103,7 +104,7 @@ class AgentProxy:
     ) -> None:
         self.endpoint = endpoint.rstrip("/")
         self._api_key = api_key
-        self._approver_key = approver_key  # sent instead of api_key to /approvals (servers with MAKI_APPROVER_KEY)
+        self._approver_key = approver_key  # sent instead of api_key to approval calls (servers with MAKI_APPROVER_KEY)
         self.approvals = False      # set by connect(): the server asks a person before some tool calls
         self.poll_interval = 1.0    # seconds between looks at a task on such a server
         self.poll_retries = 5       # failed looks in a row before giving up on that task
@@ -484,7 +485,7 @@ class AgentProxy:
             MakiAPIError: 404 unknown loop, 409 nothing pending.
         """
         snapshot = self._loop_call("post", f"/loop/{self._check_loop_id(loop_id)}/approval",
-                                   {"approve": bool(approve), "note": note})
+                                   {"approve": bool(approve), "note": note}, key=self._approver_key)
         if not resume:
             return snapshot
         return self.resume_loop(loop_id, on_iteration=on_iteration)
@@ -512,13 +513,16 @@ class AgentProxy:
             return {"id": req.id, "text": req.text}
         return req
 
-    def _loop_call(self, method: str, path: str, payload: Optional[dict] = None) -> dict:
-        if not self._connected:
+    def _loop_call(self, method: str, path: str, payload: Optional[dict] = None, key: Optional[str] = None) -> dict:
+        # With a *key* (the approver key) the call needs no /info: an approver may hold no task key at all.
+        if not self._connected and key is None:
             self.connect()
         if not self._circuit_breaker.allow_request():
             raise MakiNetworkError(f"Circuit breaker OPEN for {self.endpoint}: agent is temporarily unavailable")
         try:
-            if method == "post":
+            if method == "post" and key is not None:
+                r = self._http.post(self._url(path), json=payload or {}, headers=self._headers(key=key))
+            elif method == "post":
                 r = self._post(path, payload or {})
             elif method == "delete":
                 r = self._delete(path)

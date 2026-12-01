@@ -9,7 +9,8 @@ serve options:
     --host HOST           Bind address (default: 127.0.0.1)
     --port PORT           Listen port  (default: 8100)
     --api-key KEY         Bearer token for auth (or set MAKI_API_KEY, which keeps it out of `ps`)
-    --approver-key KEY    Bearer token for /approvals only (or set MAKI_APPROVER_KEY); must differ from the API key
+    --approver-key KEY    Bearer token for approvals only: /approvals and /loop/{id}/approval (or set
+                          MAKI_APPROVER_KEY); must differ from the API key
     --max-body-mb MB      Largest request body accepted (default: 4)
     --max-concurrency N   Answer 503 beyond N requests in flight (default: unlimited)
     --graceful-timeout S  Seconds in-flight requests get to finish on shutdown (default: 30)
@@ -64,28 +65,33 @@ def _warn_if_exposed(args: argparse.Namespace) -> None:
 
 
 def _check_approver_key(args: argparse.Namespace, server_cfg) -> None:
-    """With tool approval on, the people who approve must hold a key the callers do not: exit when the server
-    is reachable beyond this machine without one (or with the API key reused), warn on loopback."""
+    """The people who approve tool calls (``approvals:``) and loop iterations (``judge:``) should hold a key the
+    callers do not. Exit when the approver key reuses the API key, or when tool approval is reachable beyond
+    this machine without one; otherwise warn when approvals exist but anyone with the API key can answer them.
+    (Loops predate the approver key, so a loop server without one still starts, with a warning.)"""
     approver_key = getattr(args, "approver_key", None)
-    if not _has_approvals(server_cfg.agent):
+    tool_approvals = _has_approvals(server_cfg.agent)
+    loops = getattr(server_cfg, "judge", None) is not None
+    if not tool_approvals and not loops:
         if approver_key:
-            print("Warning: an approver key is set but the config has no 'approvals:' section; it is not used.",
-                  file=sys.stderr)
+            print("Warning: an approver key is set but the config has neither an 'approvals:' nor a 'judge:' "
+                  "section; it is not used.", file=sys.stderr)
         return
     if approver_key and args.api_key and approver_key == args.api_key:
-        print("Error: the approver key is the same as the API key; then a caller approves its own tool calls. "
-              "Use a different MAKI_APPROVER_KEY.", file=sys.stderr)
+        print("Error: the approver key is the same as the API key; then a caller approves its own tool calls "
+              "and loops. Use a different MAKI_APPROVER_KEY.", file=sys.stderr)
         sys.exit(1)
     if approver_key:
         return
-    if not _is_loopback(args.host):
+    if tool_approvals and not _is_loopback(args.host):
         print(f"Error: tool approval is enabled (the config has an 'approvals:' section) and the server would "
               f"listen on {args.host} without an approver key; then any caller could approve its own tool calls. "
               "Set MAKI_APPROVER_KEY (and give it only to the people who approve), or bind to 127.0.0.1.",
               file=sys.stderr)
         sys.exit(1)
-    print("Warning: tool approval has no approver key, so whoever can call this server can also approve its "
-          "tool calls. Set MAKI_APPROVER_KEY to keep approving to the people who hold it.", file=sys.stderr)
+    what = " and ".join(w for w, on in (("tool calls", tool_approvals), ("loop iterations", loops)) if on)
+    print(f"Warning: no approver key, so whoever can call this server can also approve its {what}. "
+          "Set MAKI_APPROVER_KEY to keep approving to the people who hold it.", file=sys.stderr)
 
 
 def _refuse_open_loops(args: argparse.Namespace, server_cfg) -> None:
@@ -148,7 +154,8 @@ def _cmd_serve(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     agent = server_cfg.agent
-    approver_key = getattr(args, "approver_key", None) if _has_approvals(agent) else None
+    approver_key = (getattr(args, "approver_key", None)
+                    if _has_approvals(agent) or server_cfg.judge is not None else None)
     app = create_app(agent, api_key=args.api_key, judge=server_cfg.judge, loop_caps=server_cfg.loop_caps,
                      max_body_bytes=int(max_body_mb * 1024 * 1024), approver_key=approver_key)
 
@@ -156,13 +163,14 @@ def _cmd_serve(args: argparse.Namespace) -> None:
     print(f"Maki Agent Server — {agent.name!r} ({agent.role or 'no role'})")
     print(f"  Listening on  {scheme}://{args.host}:{args.port}")
     print(f"  Auth          {'Bearer token' if args.api_key else 'disabled (trusted network)'}")
+    if approver_key:
+        print("  Approver key  required for /approvals and /loop/{id}/approval")
     print(f"  TLS           {'enabled' if args.tls_cert else 'disabled'}")
     print(f"  Plugins       {list(agent.plugins.keys()) or 'none'}")
     loops = f"enabled (judge: {server_cfg.judge.name})" if server_cfg.judge else "disabled (no judge: section)"
     print(f"  Loops         {loops}")
-    approvals = ("enabled (GET/POST /approvals; tasks go through /tasks; "
-                 f"{'approver key' if approver_key else 'no approver key: callers can approve'})"
-                 if _has_approvals(agent) else "disabled")
+    approvals = ("enabled (GET/POST /approvals; tasks go through /tasks)" if _has_approvals(agent)
+                 else "disabled")
     print(f"  Approvals     {approvals}")
 
     # Without a bound, stopping the server (a deploy, a SIGTERM) waits for the slowest model call.
@@ -195,7 +203,8 @@ def main() -> None:
     serve.add_argument("--api-key", default=None, metavar="KEY",
                        help="Bearer token for authentication (omit for open access)")
     serve.add_argument("--approver-key", default=None, metavar="KEY",
-                       help="Bearer token for /approvals only (or MAKI_APPROVER_KEY); must differ from --api-key")
+                       help="Bearer token for approving tool calls and loops only (or MAKI_APPROVER_KEY); "
+                            "must differ from --api-key")
     serve.add_argument("--max-body-mb", type=float, default=4.0, metavar="MB",
                        help="Largest request body accepted, in MB (default: 4)")
     serve.add_argument("--max-concurrency", type=int, default=None, metavar="N",

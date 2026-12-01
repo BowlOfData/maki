@@ -429,9 +429,9 @@ class TestServeApproverKey(unittest.TestCase):
     def setUp(self):
         pytest.importorskip("yaml", reason="PyYAML not installed")
 
-    def cfg(self, approvals=True):
+    def cfg(self, approvals=True, judge=False):
         agent = make_agent([_r("x")], approval=approvals)
-        return argparse.Namespace(agent=agent)
+        return argparse.Namespace(agent=agent, judge=MagicMock() if judge else None)
 
     def check(self, cfg, **kw):
         import contextlib
@@ -461,12 +461,39 @@ class TestServeApproverKey(unittest.TestCase):
         self.assertIn("not used", self.check(self.cfg(approvals=False), approver_key="approver"))
         self.assertEqual(self.check(self.cfg(approvals=False)), "")
 
+    def test_loop_servers_keep_starting_without_one_but_are_warned(self):
+        # Loops predate the approver key: an existing judge: deployment must still start off-loopback.
+        warning = self.check(self.cfg(approvals=False, judge=True))
+        self.assertIn("loop iterations", warning)
+        self.assertNotIn("tool calls", warning)
+        self.assertIn("tool calls and loop iterations", self.check(self.cfg(judge=True), host="127.0.0.1"))
+        self.assertEqual(self.check(self.cfg(approvals=False, judge=True), approver_key="approver"), "")
+        with self.assertRaises(SystemExit):
+            self.check(self.cfg(approvals=False, judge=True), approver_key="task")
+
     def test_key_comes_from_the_environment(self):
         from maki.__main__ import _resolve_api_key
         args = argparse.Namespace(api_key=None, approver_key=None)
         with patch.dict(os.environ, {"MAKI_API_KEY": "t", "MAKI_APPROVER_KEY": "a"}):
             _resolve_api_key(args)
         self.assertEqual((args.api_key, args.approver_key), ("t", "a"))
+
+
+class TestProxyLoopApproval(unittest.TestCase):
+    def test_approve_loop_sends_the_approver_key_and_needs_no_task_key(self):
+        sent = []
+        proxy = AgentProxy(endpoint="http://fake-host:8100", approver_key="approver-key")
+
+        class Http:
+            def post(self, url, json=None, headers=None):
+                sent.append((url, headers))
+                return MagicMock(json=lambda: {"id": "loop-0123456789ab", "pending_approval": None})
+        proxy._http = Http()
+        proxy.approve_loop("loop-0123456789ab", True)
+        url, headers = sent[0]
+        self.assertTrue(url.endswith("/loop/loop-0123456789ab/approval"))
+        self.assertEqual(headers["Authorization"], "Bearer approver-key")
+        self.assertFalse(proxy._connected)  # no /info call: an approver may hold no task key
 
 
 class TestProxy(unittest.TestCase):
