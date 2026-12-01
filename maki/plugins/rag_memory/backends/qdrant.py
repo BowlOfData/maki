@@ -1,7 +1,7 @@
 """
 Qdrant backend for rag_memory  (DSN: ``qdrant://host:port``).
 
-Optional dependency: ``qdrant-client>=1.7``
+Optional dependency: ``qdrant-client>=1.10`` (``pip install "maki-framework[qdrant]"``)
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ class QdrantStore(VectorStore):
     def __init__(self, dsn: str, api_key: Optional[str] = None, https: Optional[bool] = None) -> None:
         if not _QDRANT_AVAILABLE:
             raise ImportError(
-                "qdrant-client is not installed. Run: pip install qdrant-client>=1.7"
+                'qdrant-client is not installed. Run: pip install "maki-framework[qdrant]"'
             )
         parsed = urlparse(dsn)
         host = parsed.hostname or "localhost"
@@ -86,17 +86,18 @@ class QdrantStore(VectorStore):
         qdrant_filter = None
         if filter:
             conditions = [
-                FieldCondition(key=k, match=MatchValue(value=v))
-                for k, v in filter.items()
+                FieldCondition(key=field_name, match=MatchValue(value=value))
+                for field_name, value in filter.items()
             ]
             qdrant_filter = Filter(must=conditions)
-        hits = self._client.search(
+        # query_points (qdrant-client >= 1.10): the older search() is gone from current releases.
+        hits = self._client.query_points(
             collection_name=collection,
-            query_vector=embedding,
+            query=embedding,
             limit=k,
             query_filter=qdrant_filter,
             with_payload=True,
-        )
+        ).points
         results = []
         for h in hits:
             payload = dict(h.payload or {})

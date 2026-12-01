@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "maki-framework"
-version = "0.8.0"
+version = "0.8.1"
 authors = [
   {name="Bowl of Data", email="bowlofdata@gmail.com"},
 ]
@@ -48,6 +48,9 @@ dev = [
     "pytest-cov>=4.0",
     "pip-audit>=2.7",
     "mypy>=1.8",
+    # Starlette >= 1.10's TestClient (the server tests) wants httpx2 and warns when it falls back to httpx.
+    # 2.12.0 is the first release without a published advisory; 2.12-2.16 still run on Python 3.10.
+    "httpx2>=2.12.0",
 ]
 openai = [
     "openai>=1.0",
@@ -68,6 +71,9 @@ distributed = [
     "fastapi>=0.100.0",
     "uvicorn>=0.20.0",
     "pyyaml>=6.0",
+]
+qdrant = [
+    "qdrant-client>=1.10.0",  # query_points; also the first release past GHSA-7m75-x27w-r52r (fixed in 1.9.0)
 ]
 distributed-redis = [
     "redis>=4.5",
@@ -113,8 +119,9 @@ include-package-data = false
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["maki*", "maki_gui*"]
-# the test suite and dev tools (maki/test) stay in the source tree and the sdist, not in the wheel
-exclude = ["maki.test*"]
+# the test suite and dev tools (maki/test) and each plugin's tests (maki/plugins/<name>/tests) stay in the
+# source tree and the sdist, not in the wheel
+exclude = ["maki.test*", "maki.plugins.*.tests", "maki.plugins.*.tests.*"]
 
 [tool.setuptools.package-data]
 "maki" = ["py.typed"]

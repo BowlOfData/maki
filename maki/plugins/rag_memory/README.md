@@ -20,7 +20,7 @@ maki project (newsletter, trading, story generation, etc.).
 |---|---|---|
 | `memory://` | In-process numpy (default) | `numpy` |
 | `chroma:///path/to/dir` | chromadb | `chromadb>=0.5` |
-| `qdrant://host:6333` | Qdrant (`?https=true`; API key via `api_key=` or `QDRANT_API_KEY`, never in the DSN) | `qdrant-client>=1.7` |
+| `qdrant://host:6333` | Qdrant (`?https=true`; API key via `api_key=` or `QDRANT_API_KEY`, never in the DSN) | `pip install "maki-framework[qdrant]"` (qdrant-client >= 1.10) |
 | `postgresql://user:pw@host/db` | Postgres + pgvector | `psycopg[binary]`, `pgvector` |
 | `faiss:///path/to/dir` | FAISS on-disk | `faiss-cpu>=1.7` |
 

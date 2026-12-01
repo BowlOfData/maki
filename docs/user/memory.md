@@ -109,7 +109,7 @@ print(agent.execute_task("List the notes in the 'decisions' folder.", use_plugin
 |---|---|
 | `memory://` | In-process, nothing to install (default) |
 | `chroma:///path/to/dir` | ChromaDB |
-| `qdrant://host:6333` | Qdrant |
+| `qdrant://host:6333` | Qdrant (`pip install "maki-framework[qdrant]"`) |
 | `postgresql://user:pw@host/db` | Postgres with pgvector |
 | `faiss:///path/to/dir` | FAISS on disk |
 
