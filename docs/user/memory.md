@@ -113,7 +113,9 @@ print(agent.execute_task("List the notes in the 'decisions' folder.", use_plugin
 | `postgresql://user:pw@host/db` | Postgres with pgvector |
 | `faiss:///path/to/dir` | FAISS on disk |
 
-The DSN falls back to the `RAG_DSN` environment variable. Pass the embedding function as `embedder`:
+The DSN falls back to the `RAG_DSN` environment variable. For Qdrant, `?https=true` turns on TLS, and the API key goes in `api_key=` (or `QDRANT_API_KEY`), never in the DSN, which is logged. Each record's id is also stored in its metadata as `_rag_id`, so a search can filter on it. Records written by earlier versions do not have it.
+
+Pass the embedding function as `embedder`:
 
 ```python
 from maki.plugins.rag_memory import RagMemory

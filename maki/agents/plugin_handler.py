@@ -9,13 +9,16 @@ or via the native tool-calling APIs of capable backends.
 import asyncio
 import contextvars
 import functools
+import html
 import importlib
 import importlib.util
 import inspect
 import json
 import logging
 import os
+import re
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -102,6 +105,80 @@ def _strip_tool_calls(text: str, extractions: List[Tuple[bool, str, object]]) ->
         if idx != -1:
             result = result[:idx] + result[idx + len(raw):]
     return "\n".join(line for line in result.split("\n") if line.strip()).strip()
+
+
+# A model may stop right after the last argument, so the final block may lack its closing tag.
+_XML_TOOL_CALL = re.compile(r"<tool_call>(.*?)(?:</tool_call>|\Z)", re.DOTALL)
+_XML_TOOL_ARG = re.compile(r"<arg_key>\s*(.*?)\s*</arg_key>\s*<arg_value>(.*?)</arg_value>", re.DOTALL)
+
+
+def _markup_arg(value: str, schema: Optional[dict]) -> Any:
+    """One ``<arg_value>``: text, except that a parameter the tool declares as an array or
+    object is JSON-decoded (templates write those with ``json.dumps``). Scalars stay text;
+    the tool's own argument checks convert them."""
+    value = html.unescape(value.strip())
+    if isinstance(schema, dict) and schema.get("type") in ("array", "object"):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value  # left to the argument checks, which report it to the model
+    return value
+
+
+def _parse_markup_call(body: str, offered: Dict[str, dict]) -> Tuple[Optional[str], dict]:
+    """Name and arguments of one ``<tool_call>`` body, in either template format:
+    ``name<arg_key>k</arg_key><arg_value>v</arg_value>...`` or a JSON object
+    ``{"name": ..., "arguments": {...}}``. ``(None, {})`` when it is neither."""
+    stripped = body.strip()
+    if stripped.startswith("{"):
+        try:
+            data = json.loads(stripped)
+        except ValueError:
+            return None, {}
+        if not isinstance(data, dict) or not isinstance(data.get("name"), str):
+            return None, {}
+        args = data.get("arguments", data.get("parameters", {}))
+        if isinstance(args, str):
+            try:
+                args = json.loads(args) if args.strip() else {}
+            except ValueError:
+                return None, {}
+        return (data["name"].strip(), args) if isinstance(args, dict) else (None, {})
+    first_arg = stripped.find("<arg_key>")
+    name = (stripped[:first_arg] if first_arg != -1 else stripped).strip()
+    properties = (offered.get(name) or {}).get("properties") or {}
+    args = {}
+    for key, value in _XML_TOOL_ARG.findall(stripped):
+        key = html.unescape(key)
+        args[key] = _markup_arg(value, properties.get(key))
+    return name, args
+
+
+def _extract_markup_tool_calls(text: Optional[str], offered: Dict[str, dict]) -> Tuple[List[ToolCall], str]:
+    """Tool calls some local model templates write into the reply text instead of the native
+    field, wrapped in ``<tool_call>...</tool_call>`` (see :func:`_parse_markup_call`).
+
+    *offered* maps each offered tool name to its parameters schema. Only calls naming one of
+    them are taken. Each call gets a fresh id so backends that pair results with calls accept
+    it. Returns the calls and *text* with just those calls' markup removed; no calls means
+    *text* is returned unchanged. Used only with ``ToolPolicy(text_tool_calls=True)``.
+    """
+    if not text or "<tool_call>" not in text:
+        return [], text or ""
+    calls: List[ToolCall] = []
+    kept: List[str] = []
+    last = 0
+    for match in _XML_TOOL_CALL.finditer(text):
+        name, args = _parse_markup_call(match.group(1), offered)
+        if name not in offered:
+            continue
+        calls.append(ToolCall(id=f"call_txt_{uuid.uuid4().hex[:16]}", name=name, args=args))
+        kept.append(text[last:match.start()])
+        last = match.end()
+    if not calls:
+        return [], text
+    kept.append(text[last:])
+    return calls, "".join(kept).strip()
 
 
 def _resolve(result, usage=None):
@@ -572,19 +649,26 @@ class PluginHandler:
         save_round = getattr(self, "_checkpoint_round", None)
         done = sum(1 for m in resume or () if m.role == "assistant")
         chain = self._chain()
+        # Tool calls written into the reply text are taken only when the operator opted in.
+        offered = ({spec["name"]: spec.get("parameters") or {} for spec in tool_specs}
+                   if self._tool_policy().text_tool_calls else {})
         for _ in range(max((self._tool_policy().max_rounds or _MAX_TOOL_ROUNDS) - done, 0)):
             sent_system, sent = chain.before_model(self, system, messages)  # what the model sees; memory keeps the original
             fire(callbacks, "on_model_start", self, list(sent))
             response = None
+            calls: Optional[List[ToolCall]] = None
             try:
                 response = chain.after_model(self, self.maki.chat_turn(sent, tool_specs, system=sent_system))
+                calls, content = response.tool_calls, response.content
+                if not calls and offered:
+                    # Some local templates put the call in the text as markup; run it like a native call.
+                    calls, content = _extract_markup_tool_calls(response.content, offered)
             finally:
-                fire(callbacks, "on_model_end", self, response, response.tool_calls if response else None)
-            calls = response.tool_calls
+                fire(callbacks, "on_model_end", self, response, (calls or None) if response else None)
             if not calls:
                 self._last_tool_trace = messages[start:]
                 return response.content
-            messages.append(Message("assistant", response.content, tool_calls=list(calls)))
+            messages.append(Message("assistant", content, tool_calls=list(calls)))
             for call, result in self._execute_tool_calls(calls):
                 messages.append(Message("tool", result, tool_call_id=call.id, name=call.name))
             if save_round is not None:
@@ -601,7 +685,13 @@ class PluginHandler:
         finally:
             fire(callbacks, "on_model_end", self, response, None)
         self._last_tool_trace = messages[start:]
-        return response.content or ""
+        answer = response.content or ""
+        if offered:
+            ignored, answer = _extract_markup_tool_calls(answer, offered)
+            if ignored:
+                # Tools are off in this round, so markup calls are not run; keep them out of the answer.
+                logger.warning("Model wrote %d tool call(s) after the tool-round limit; not run", len(ignored))
+        return answer
 
     def execute_with_native_tools(
         self, task: str, context: Optional[Dict], system: str, resume: Optional[List[Message]] = None

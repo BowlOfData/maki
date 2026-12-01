@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+- `ToolPolicy(text_tool_calls=True)` (YAML `tool_policy: text_tool_calls: true`): the native tool loop also runs tool calls a local model template writes into the reply text as `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>` or `<tool_call>{"name": ..., "arguments": {...}}</tool_call>`, including a last block without its closing tag. Off by default, since with it on any text the model repeats can call a tool. Only calls naming an offered tool run, through the same checks, interceptors and approvals as native calls; each gets a fresh id, its markup is removed from the stored turn, callbacks see it as the round's tool call, and it counts against the round limit. Array and object arguments are JSON-decoded when the tool declares them so. Markup in the forced final answer is removed, not run, with a warning (from BowlOfData/maki#19)
+- `rag_memory` on Qdrant: `api_key=` (or `QDRANT_API_KEY`) and `https=` (or `?https=true` in the DSN), through `RagMemory(...)`, `register_plugin(...)` and `agent.load_plugin("rag_memory", ...)`. An API key in the DSN is refused, since DSNs reach logs. A backend option the chosen store does not take is a `ValueError` naming it (from BowlOfData/maki#19)
+
+### Changed
+- `rag_memory` stores each record's id in its metadata as `_rag_id` (on `upsert` and `update`), so search filters can match it; `get`/`search` results now include that key. The caller's metadata dict is copied, never changed
+- The `RagMemory` start-up log line shows the DSN without credentials or query options
+
 ## [0.7.0] - 2026-11-28
 
 Interceptors: rules that see every model and tool call and can change or block it, fail-closed.

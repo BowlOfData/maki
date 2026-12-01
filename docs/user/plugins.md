@@ -95,6 +95,14 @@ agent = Agent("a", backend,
   already have happened) unless you set `retry_dangerous=True`.
 - `parallel=True` runs the tool calls of one model turn on a thread pool. Leave it off for
   plugins that are not thread-safe; a turn that includes a dangerous call runs sequentially.
+- `text_tool_calls=True` also runs tool calls the model writes into its reply text as
+  `<tool_call>name<arg_key>k</arg_key><arg_value>v</arg_value></tool_call>` or
+  `<tool_call>{"name": ..., "arguments": {...}}</tool_call>`. Some local model templates do
+  this when the server does not turn them into native calls. Leave it off unless your model
+  needs it: with it on, any text the model repeats (a fetched page quoting that markup, for
+  example) can call a tool. Only calls naming an offered tool run, through the same checks,
+  interceptors and approvals as native calls; markup in the forced final answer is removed,
+  not run.
 - Subclass `AgentCallback` to observe task, model and tool events (timings, retries, errors).
 
 ## Plugin options

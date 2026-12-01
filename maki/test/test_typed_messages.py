@@ -191,6 +191,152 @@ class TestTypedLoop(unittest.TestCase):
         self.assertEqual(agent.execute_task("x", use_plugins=True), "legacy answer")
 
 
+class Lister:
+    ALLOWED_METHODS = ["take"]
+    DANGEROUS_METHODS = None
+
+    def __init__(self):
+        self.runs = []
+
+    def take(self, items: list, label: str = "") -> str:
+        """Take a list.
+
+        Args:
+            items: the items
+            label: a label
+        """
+        self.runs.append((items, label))
+        return "ok"
+
+
+def text_calls(**kw):
+    return ToolPolicy(text_tool_calls=True, **kw)
+
+
+SAY_X = "<tool_call>echo__say<arg_key>text</arg_key><arg_value>x</arg_value></tool_call>"
+
+
+class TestTextToolCalls(unittest.TestCase):
+    """ToolPolicy(text_tool_calls=True): tool calls written into the reply text as markup."""
+
+    def test_off_by_default_markup_is_just_text(self):
+        backend = TypedFake(script=[reply(SAY_X)])
+        agent = agent_with(backend)
+        self.assertEqual(agent.execute_task("go", use_plugins=True), SAY_X)
+        self.assertEqual(agent.plugins["echo"].runs, [])
+        self.assertEqual(len(backend.rounds), 1)
+
+    def test_off_by_default_the_forced_answer_is_left_alone(self):
+        backend = TypedFake(script=[reply("", [call()]), reply(f"summary {SAY_X}")])
+        agent = agent_with(backend, tool_policy=ToolPolicy(max_rounds=1))
+        self.assertEqual(agent.execute_task("go", use_plugins=True), f"summary {SAY_X}")
+
+    def test_markup_call_runs_like_a_native_call(self):
+        xml = ("checking <tool_call>echo__say<arg_key>text</arg_key>"
+               "<arg_value>a &amp;&amp; b</arg_value></tool_call>")
+        backend = TypedFake(script=[reply(xml), reply("done")])
+        agent = agent_with(backend, tool_policy=text_calls())
+        self.assertEqual(agent.execute_task("go", use_plugins=True), "done")
+        self.assertEqual(agent.plugins["echo"].runs, ["a && b"])
+        assistant, tool = backend.rounds[1][0][1], backend.rounds[1][0][2]
+        self.assertEqual(assistant.content, "checking")  # the markup becomes a structured call
+        self.assertEqual(assistant.tool_calls[0].name, "echo__say")
+        self.assertTrue(assistant.tool_calls[0].id.startswith("call_txt_"))
+        self.assertEqual(tool.tool_call_id, assistant.tool_calls[0].id)
+
+    def test_markup_naming_no_offered_tool_is_plain_text(self):
+        text = "<tool_call>shell__run<arg_key>cmd</arg_key><arg_value>rm</arg_value></tool_call>"
+        backend = TypedFake(script=[reply(text)])
+        agent = agent_with(backend, tool_policy=text_calls())
+        self.assertEqual(agent.execute_task("go", use_plugins=True), text)
+        self.assertEqual(agent.plugins["echo"].runs, [])
+        self.assertEqual(len(backend.rounds), 1)
+
+    def test_json_body_runs_too(self):
+        text = '<tool_call>\n{"name": "echo__say", "arguments": {"text": "j"}}\n</tool_call>'
+        backend = TypedFake(script=[reply(text), reply("done")])
+        agent = agent_with(backend, tool_policy=text_calls())
+        self.assertEqual(agent.execute_task("go", use_plugins=True), "done")
+        self.assertEqual(agent.plugins["echo"].runs, ["j"])
+
+    def test_json_body_with_string_arguments(self):
+        text = '<tool_call>{"name": "echo__say", "arguments": "{\\"text\\": \\"s\\"}"}</tool_call>'
+        backend = TypedFake(script=[reply(text), reply("done")])
+        agent = agent_with(backend, tool_policy=text_calls())
+        agent.execute_task("go", use_plugins=True)
+        self.assertEqual(agent.plugins["echo"].runs, ["s"])
+
+    def test_last_block_without_closing_tag(self):
+        text = "<tool_call>echo__say<arg_key>text</arg_key><arg_value>open</arg_value>"
+        backend = TypedFake(script=[reply(text), reply("done")])
+        agent = agent_with(backend, tool_policy=text_calls())
+        self.assertEqual(agent.execute_task("go", use_plugins=True), "done")
+        self.assertEqual(agent.plugins["echo"].runs, ["open"])
+
+    def test_array_argument_is_json_decoded_scalars_stay_text(self):
+        text = ('<tool_call>lister__take<arg_key>items</arg_key><arg_value>["a", "b"]</arg_value>'
+                '<arg_key>label</arg_key><arg_value>[not json]</arg_value></tool_call>')
+        backend = TypedFake(script=[reply(text), reply("done")])
+        agent = Agent("t", backend, tool_policy=text_calls())
+        agent.plugins["lister"] = Lister()
+        agent.execute_task("go", use_plugins=True)
+        self.assertEqual(agent.plugins["lister"].runs, [(["a", "b"], "[not json]")])
+
+    def test_only_the_markup_of_calls_that_run_is_removed(self):
+        quoted = "<tool_call>other__x</tool_call>"
+        backend = TypedFake(script=[reply(f"see {quoted} {SAY_X}"), reply("done")])
+        agent_with(backend, tool_policy=text_calls()).execute_task("go", use_plugins=True)
+        self.assertEqual(backend.rounds[1][0][1].content, f"see {quoted}")
+
+    def test_callbacks_see_markup_calls_as_the_rounds_tool_calls(self):
+        seen = []
+
+        class Spy(AgentCallback):
+            def on_model_end(self, agent, response, tool_calls):
+                seen.append([c.name for c in tool_calls or ()])
+
+        backend = TypedFake(script=[reply(SAY_X), reply("done")])
+        agent_with(backend, callbacks=[Spy()], tool_policy=text_calls()).execute_task("go", use_plugins=True)
+        self.assertEqual(seen, [["echo__say"], []])
+
+    def test_markup_in_the_forced_answer_is_not_run_and_not_returned(self):
+        backend = TypedFake(script=[reply(SAY_X), reply(f"summary {SAY_X}")])
+        agent = agent_with(backend, tool_policy=text_calls(max_rounds=1))
+        with self.assertLogs("maki.agents.plugin_handler", "WARNING"):
+            self.assertEqual(agent.execute_task("go", use_plugins=True), "summary")
+        self.assertEqual(agent.plugins["echo"].runs, ["x"])
+
+    def test_markup_calls_count_against_max_rounds(self):
+        backend = TypedFake(script=[reply(SAY_X), reply(SAY_X), reply("forced")])
+        agent = agent_with(backend, tool_policy=text_calls(max_rounds=2))
+        self.assertEqual(agent.execute_task("go", use_plugins=True), "forced")
+        self.assertEqual(len(agent.plugins["echo"].runs), 2)
+        self.assertEqual(backend.choices[-1], "none")
+
+    def test_dangerous_markup_call_still_needs_the_opt_in(self):
+        class Writer:
+            ALLOWED_METHODS = ["write"]
+            DANGEROUS_METHODS = ["write"]
+            runs = []
+
+            def write(self, text: str) -> str:
+                """Write."""
+                self.runs.append(text)
+                return "written"
+
+        text = "<tool_call>w__write<arg_key>text</arg_key><arg_value>x</arg_value></tool_call>"
+        backend = TypedFake(script=[reply(text), reply("done")])
+        agent = Agent("t", backend, tool_policy=text_calls())
+        agent.plugins["w"] = Writer()
+        # Without allow_dangerous_tools the method is not offered, so its markup is plain text.
+        self.assertEqual(agent.execute_task("go", use_plugins=True), text)
+        self.assertEqual(Writer.runs, [])
+
+    def test_policy_flag_round_trips_through_dict(self):
+        self.assertTrue(ToolPolicy.from_dict(text_calls().to_dict()).text_tool_calls)
+        self.assertFalse(ToolPolicy().text_tool_calls)
+
+
 class TestToolHistory(unittest.TestCase):
     POLICY = dict(history_mode="messages", tool_history=True, tool_result_chars=30)
 

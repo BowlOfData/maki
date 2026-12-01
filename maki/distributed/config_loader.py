@@ -37,6 +37,7 @@ tool_policy:                # optional; how tool calls run
   max_rounds: 8             # model/tool round trips before a final answer is forced
   retries: 2                # extra attempts for transient tool errors (network, timeout)
   parallel: false           # run one turn's tool calls concurrently (plugins must be thread-safe)
+  text_tool_calls: false    # also run <tool_call> markup a local model writes into its text
 fallback:                   # optional; backends tried in order when the main one fails
   - openai:gpt-4o          # (network error, timeout, 408/429): "provider:model" strings
   - backend: ollama        # or mappings with backend/model/base_url/temperature/think
