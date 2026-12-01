@@ -23,6 +23,7 @@ from unittest.mock import MagicMock, patch, call
 from maki.agents import Agent, AgentManager
 from maki.agents.plugin_handler import (
     _extract_tool_calls,
+    _extract_xml_tool_calls,
     _strip_tool_calls,
     _MAX_TOOL_ROUNDS,
 )
@@ -49,6 +50,15 @@ class TestExtractToolCalls(unittest.TestCase):
         ok, raw, val = results[0]
         self.assertTrue(ok)
         self.assertEqual(val["plugin"], "p")
+
+    def test_xml_tool_call_is_parsed(self):
+        calls = _extract_xml_tool_calls(
+            "<tool_call>p__m<arg_key>command</arg_key>"
+            "<arg_value>echo a &amp;&amp; echo b</arg_value></tool_call>"
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].name, "p__m")
+        self.assertEqual(calls[0].args, {"command": "echo a && echo b"})
 
     def test_multiline_json_parsed(self):
         text = (
@@ -282,6 +292,37 @@ class TestExecuteWithNativeTools(unittest.TestCase):
         self.assertEqual(agent.maki.chat_with_tools.call_count, 2)
         plugin.add.assert_called_once_with(a="2", b="3")
 
+    def test_xml_tool_call_is_executed_when_structured_call_is_missing(self):
+        agent = self._make_agent_with_native_backend()
+        plugin = MagicMock()
+        plugin.ALLOWED_METHODS = ["run"]
+        plugin.DANGEROUS_METHODS = None
+        plugin.run = MagicMock(return_value="ok")
+        agent.plugins["p"] = plugin
+        agent.maki.to_tool_schemas = MagicMock(
+            return_value=[{"type": "function", "function": {"name": "p__run"}}]
+        )
+        agent.maki.chat_with_tools = MagicMock(side_effect=[
+            (
+                _r(
+                    "<tool_call>p__run<arg_key>command</arg_key>"
+                    "<arg_value>echo ok</arg_value></tool_call>"
+                ),
+                None,
+                [{"role": "assistant"}],
+            ),
+            (_r("done"), None, [{"role": "assistant"}]),
+        ])
+        agent.maki.append_tool_results = MagicMock(
+            side_effect=lambda messages, results: messages
+        )
+
+        self.assertEqual(
+            agent.execute_with_native_tools("task", None, "system"),
+            "done",
+        )
+        plugin.run.assert_called_once_with(command="echo ok")
+
     def test_max_rounds_forces_final_call_without_tools(self):
         agent = self._make_agent_with_native_backend()
         plugin = MagicMock()
@@ -308,6 +349,34 @@ class TestExecuteWithNativeTools(unittest.TestCase):
         self.assertEqual(result, "forced final")
         # _MAX_TOOL_ROUNDS calls with tools + 1 final call without.
         self.assertEqual(agent.maki.chat_with_tools.call_count, _MAX_TOOL_ROUNDS + 1)
+
+    def test_tool_calls_in_finalizer_are_recovered(self):
+        agent = self._make_agent_with_native_backend()
+        plugin = MagicMock()
+        plugin.ALLOWED_METHODS = ["loop"]
+        plugin.DANGEROUS_METHODS = None
+        plugin.loop = MagicMock(return_value="still looping")
+        agent.plugins["p"] = plugin
+        agent.maki.to_tool_schemas = MagicMock(
+            return_value=[{"type": "function", "function": {"name": "p__loop"}}]
+        )
+        tc = ToolCall(id="", name="p__loop", args={})
+
+        def side_effect(messages, tools, **kw):
+            if not tools:
+                return (
+                    _r("<tool_call>p__loop</tool_call>"),
+                    None,
+                    messages,
+                )
+            return (None, [tc], messages)
+
+        agent.maki.chat_with_tools = MagicMock(side_effect=side_effect)
+        agent.maki.append_tool_results = MagicMock(side_effect=lambda m, r: m)
+
+        result = agent.execute_with_native_tools("task", None, "system")
+        self.assertIn("p__loop", result)
+        self.assertEqual(plugin.loop.call_count, _MAX_TOOL_ROUNDS + 2)
 
 
 # ---------------------------------------------------------------------------

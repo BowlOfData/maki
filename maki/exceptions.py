@@ -28,3 +28,8 @@ class MakiAPIError(MakiError):
     def __init__(self, message: str = "", status_code: int = 0):
         super().__init__(message)
         self.status_code = status_code
+
+
+class MakiIncompleteToolCallError(MakiError):
+    """Raised when a tool call is emitted after native tool execution stops."""
+    pass

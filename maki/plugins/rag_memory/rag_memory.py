@@ -141,7 +141,9 @@ class RagMemory:
         if not id:
             id = str(uuid.uuid4())
         embedding = self._embed(text)
-        return self._store.upsert(collection, id, text, embedding, metadata)
+        payload_metadata = dict(metadata or {})
+        payload_metadata["_rag_id"] = id
+        return self._store.upsert(collection, id, text, embedding, payload_metadata)
 
     def update(
         self,

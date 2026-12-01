@@ -7,12 +7,14 @@ or via the native tool-calling APIs of capable backends.
 """
 
 import functools
+import html
 import importlib
 import importlib.util
 import inspect
 import json
 import logging
 import os
+import re
 from typing import Dict, List, Optional, Tuple, TYPE_CHECKING
 
 from ..exceptions import MakiValidationError
@@ -34,7 +36,7 @@ _SAFE_ARG_TYPES = (str, int, float, bool, list, dict, type(None))
 _REQUIRED_ATTRS = ("name", "maki")
 
 # Maximum tool-call rounds before forcing a final text answer.
-_MAX_TOOL_ROUNDS = 5
+_MAX_TOOL_ROUNDS = 10
 
 
 # ---------------------------------------------------------------------------
@@ -91,6 +93,29 @@ def _strip_tool_calls(text: str, extractions: List[Tuple[bool, str, object]]) ->
         if idx != -1:
             result = result[:idx] + result[idx + len(raw):]
     return "\n".join(line for line in result.split("\n") if line.strip()).strip()
+
+
+def _extract_xml_tool_calls(text: str) -> List[ToolCall]:
+    """Extract the XML tool-call format emitted by some local model templates."""
+    calls: List[ToolCall] = []
+    pattern = re.compile(r"<tool_call>(.*?)</tool_call>", re.DOTALL)
+    argument_pattern = re.compile(
+        r"<arg_key>\s*(.*?)\s*</arg_key>\s*"
+        r"<arg_value>\s*(.*?)\s*</arg_value>",
+        re.DOTALL,
+    )
+    for match in pattern.finditer(text):
+        body = match.group(1).strip()
+        first_argument = re.search(r"<arg_key>", body)
+        name = body[:first_argument.start()].strip() if first_argument else body
+        if not name or "__" not in name:
+            continue
+        args = {
+            html.unescape(key.strip()): html.unescape(value.strip())
+            for key, value in argument_pattern.findall(body)
+        }
+        calls.append(ToolCall(id="", name=name, args=args))
+    return calls
 
 
 class PluginHandler:
@@ -183,7 +208,7 @@ class PluginHandler:
             )
         self.plugins: Dict = {}
 
-    def load_plugin(self, plugin_name: str, plugin_path: str = None):
+    def load_plugin(self, plugin_name: str, plugin_path: str = None, **plugin_kwargs):
         """
         Load a plugin for this agent.
 
@@ -215,7 +240,7 @@ class PluginHandler:
                 module = importlib.import_module(f"maki.plugins.{plugin_name}")
 
             if hasattr(module, 'register_plugin'):
-                plugin_instance = module.register_plugin(self.maki)
+                plugin_instance = module.register_plugin(self.maki, **plugin_kwargs)
             elif hasattr(module, plugin_name):
                 plugin_class = getattr(module, plugin_name)
                 plugin_instance = plugin_class(self.maki)
@@ -458,13 +483,50 @@ class PluginHandler:
                 messages, tools, system=system
             )
             if tool_calls is None:
-                return response.content
+                content = response.content if response else ""
+                xml_tool_calls = _extract_xml_tool_calls(content)
+                if not xml_tool_calls:
+                    return content
+                tool_calls = xml_tool_calls
             results = [(tc, self._execute_tool_call(tc)) for tc in tool_calls]
             messages = self.maki.append_tool_results(messages, results)
 
-        # Max rounds reached — force a text answer by omitting tools.
-        response, _, _ = self.maki.chat_with_tools(messages, [], system=system)
-        return response.content if response else ""
+        # Max rounds reached — request a summary without offering tools. Some
+        # models still emit a tool call when tools=[]; recover those calls a
+        # bounded number of times instead of leaving the host task incomplete.
+        finalizer_prompt = (
+            "Do not call any tools. Summarize only the results already collected "
+            "above and answer in plain text. Do not emit tool-call markup."
+        )
+        finalizer_messages = [
+            *messages,
+            {"role": "user", "content": finalizer_prompt},
+        ]
+        last_results: List[Tuple[ToolCall, str]] = []
+        for _ in range(2):
+            response, tool_calls, returned_messages = self.maki.chat_with_tools(
+                finalizer_messages, [], system=system
+            )
+            content = response.content if response else ""
+            requested_calls = tool_calls or _extract_xml_tool_calls(content)
+            if not requested_calls:
+                return content
+
+            last_results = [
+                (tc, self._execute_tool_call(tc)) for tc in requested_calls
+            ]
+            finalizer_messages = [
+                *self.maki.append_tool_results(returned_messages, last_results),
+                {"role": "user", "content": finalizer_prompt},
+            ]
+
+        logger.warning(
+            "Model continued emitting tool calls after the native tool-call "
+            "round limit; returning the last executed tool results"
+        )
+        return "\n".join(
+            f"{tool_call.name}: {result}" for tool_call, result in last_results
+        )
 
     # ------------------------------------------------------------------
     # Legacy TOOL: directive path (fallback for non-native backends)
