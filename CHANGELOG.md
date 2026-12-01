@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-01
+
+Packaging fixes, and Qdrant search working again with current qdrant-client.
+
+### Fixed
+- `rag_memory` on Qdrant: search called `QdrantClient.search`, which current qdrant-client releases no longer have, so every search failed with `AttributeError`. It now uses `query_points` (qdrant-client 1.10 or later)
+- `rag_memory` on Qdrant: ids that are not UUIDs (`upsert(..., id="doc-1")`, `reindex()` with your own ids) failed with "not a valid UUID", since Qdrant only takes UUID or integer point ids. Such an id is now stored under a UUID derived from it and handed back exactly as given (it is kept in the payload as `_rag_id`); UUID ids keep their point ids, so existing data is found as before
+- `rag_memory` on Qdrant: search, get and delete on a collection that does not exist yet raised; they now return nothing (`[]`, `{}`, `False`) like the other stores, and `delete` reports `False` for a record that is not there
+- Tests for all of this run against qdrant-client's in-process mode, and CI now installs the `qdrant` extra so they run there too
+
+### Added
+- A `qdrant` install extra: `pip install "maki-framework[qdrant]"` installs `qdrant-client>=1.10.0`, which also clears advisory GHSA-7m75-x27w-r52r (fixed in 1.9.0); the missing-package error and the docs point to it
+
+### Changed
+- Each plugin's tests now live in `maki/plugins/<name>/tests/` and are no longer in the wheel (they stay in the sdist), as `pyproject.toml` already intended for the test suite
+- CI fails the package check if any test file ends up in the wheel
+- The `dev` extra adds `httpx2>=2.12.0`, which Starlette 1.10's `TestClient` uses instead of `httpx` (without it the server tests print a deprecation warning)
+
 ## [0.8.0] - 2026-12-01
 
 Tool approval: a person approves tool calls before they run, in the terminal, from another process or over HTTP, with a separate approver key on servers.

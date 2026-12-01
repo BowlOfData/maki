@@ -30,7 +30,7 @@ jobs:
       run: |
         python -m pip install --upgrade pip
         # everything except gui (PySide6 is huge and the GUI is not tested in CI)
-        python -m pip install -e ".[dev,openai,anthropic,distributed,distributed-redis,ftp,web,trends,alpaca]"
+        python -m pip install -e ".[dev,openai,anthropic,distributed,distributed-redis,qdrant,ftp,web,trends,alpaca]"
     - name: Lint with flake8
       run: |
         # stop the build if there are Python syntax errors or undefined names
@@ -71,6 +71,9 @@ jobs:
         python -m venv /tmp/wheel-env
         /tmp/wheel-env/bin/pip install dist/*.whl
         /tmp/wheel-env/bin/python -c "import maki; print(maki.__name__)"
+        # Tests stay in the source tree and the sdist (pyproject.toml excludes them from the wheel): fail if any
+        # test module or test package ever ends up in the wheel again.
+        python -c "import glob, sys, zipfile; names = zipfile.ZipFile(glob.glob('dist/*.whl')[0]).namelist(); bad = [n for n in names if n.endswith('.py') and ('/tests/' in n or n.startswith('maki/test/') or n.rsplit('/', 1)[-1].startswith('test_'))]; print('test files in the wheel:', bad or 'none'); sys.exit(1 if bad else 0)"
 
   # The file_mover plugin promises the same behaviour on every OS. Run its tests on macOS and Windows too.
   # Windows is best effort: a failure there is reported but does not fail the workflow.

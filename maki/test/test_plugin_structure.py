@@ -30,7 +30,7 @@ def test_plugin_registry_matches_package_layout():
         assert (plugin_dir / f"{plugin_name}.py").is_file(), (
             f"Plugin '{plugin_name}' is missing its implementation module"
         )
-        assert (plugin_dir / f"test_{plugin_name}.py").is_file(), (
+        assert (plugin_dir / "tests" / f"test_{plugin_name}.py").is_file(), (
             f"Plugin '{plugin_name}' is missing its plugin-specific test module"
         )
 

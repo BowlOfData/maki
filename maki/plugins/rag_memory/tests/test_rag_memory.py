@@ -7,9 +7,9 @@ All tests use the zero-dependency ``memory://`` backend — no external DB neede
 import pytest
 from unittest.mock import patch
 
-from .rag_memory import RagMemory, _chunk_text, register_plugin
-from .backends import store_from_dsn
-from .backends.memory_numpy import MemoryNumpyStore
+from ..rag_memory import RagMemory, _chunk_text, register_plugin
+from ..backends import store_from_dsn
+from ..backends.memory_numpy import MemoryNumpyStore
 
 
 # ---------------------------------------------------------------------------
@@ -269,7 +269,7 @@ def test_register_plugin_returns_rag_memory():
 # ---------------------------------------------------------------------------
 
 def test_allowed_methods_are_callable():
-    from .rag_memory import ALLOWED_METHODS
+    from ..rag_memory import ALLOWED_METHODS
     rag = _make_rag()
     for method in ALLOWED_METHODS:
         assert callable(getattr(rag, method, None)), f"Missing method: {method}"
@@ -310,7 +310,7 @@ class TestBackendOptions:
             store_from_dsn("memory://", api_key="k")
 
     def test_log_line_hides_credentials_and_query(self):
-        from .rag_memory import _safe_dsn
+        from ..rag_memory import _safe_dsn
         assert _safe_dsn("postgresql://u:secret@db:5432/x?sslmode=require") == "postgresql://db:5432/x"
         assert _safe_dsn("qdrant://[::1]:6333") == "qdrant://[::1]:6333"
         assert _safe_dsn("qdrant://h:notaport") == "qdrant://h:notaport"  # never raises
@@ -319,7 +319,7 @@ class TestBackendOptions:
 
 class TestQdrantSettings:
     def _store(self, dsn, monkeypatch, **kw):
-        from .backends import qdrant
+        from ..backends import qdrant
         made = {}
 
         def client(**kwargs):
@@ -357,8 +357,75 @@ class TestQdrantSettings:
             self._store("qdrant://h?api_key=secret", monkeypatch)
 
     def test_https_alone_reaches_the_store(self, monkeypatch):
-        from .backends import qdrant
+        from ..backends import qdrant
         seen = {}
         monkeypatch.setattr(qdrant, "QdrantStore", lambda dsn, **kw: seen.update(kw) or object())
         store_from_dsn("qdrant://h", https=True)
         assert seen == {"https": True}
+
+
+class TestQdrantInProcess:
+    """Against a real qdrant-client (its in-process ``:memory:`` mode); skipped without the ``qdrant`` extra."""
+
+    def _store(self):
+        qdrant_client = pytest.importorskip("qdrant_client")
+        from ..backends.qdrant import QdrantStore
+        store = QdrantStore.__new__(QdrantStore)  # the constructor connects to host:port; use the local mode
+        store._client = qdrant_client.QdrantClient(location=":memory:")
+        store._dim = {}
+        return store
+
+    def test_upsert_query_get_delete(self):
+        rag = RagMemory(dsn="memory://", embedder=_fake_embedder)
+        rag._store = self._store()
+        a = "00000000-0000-0000-0000-00000000000a"
+        b = "00000000-0000-0000-0000-00000000000b"
+        rag.upsert("docs", "vLLM batches requests", metadata={"topic": "vllm"}, id=a)
+        rag.upsert("docs", "llama.cpp runs GGUF", metadata={"topic": "llamacpp"}, id=b)
+        hits = rag.search("docs", "vLLM batches requests", k=2)
+        assert hits[0]["id"] == a and hits[0]["text"] == "vLLM batches requests"
+        assert hits[0]["metadata"] == {"topic": "vllm", "_rag_id": a}
+        assert [h["id"] for h in rag.search("docs", "anything", k=5, filter={"topic": "llamacpp"})] == [b]
+        assert rag.get("docs", b)["text"] == "llama.cpp runs GGUF"
+        assert rag.delete("docs", a) is True
+        assert rag.get("docs", a) == {}
+        assert "docs" in rag.list_collections()
+
+    def _rag(self):
+        rag = RagMemory(dsn="memory://", embedder=_fake_embedder)
+        rag._store = self._store()
+        return rag
+
+    def test_any_string_id_works_and_comes_back_as_given(self):
+        # Qdrant only takes UUID or integer point ids; "doc-1" used to fail with "not a valid UUID".
+        rag = self._rag()
+        assert rag.upsert("docs", "hello there", id="doc-1") == "doc-1"
+        assert rag.get("docs", "doc-1")["text"] == "hello there"
+        assert rag.get("docs", "doc-1")["id"] == "doc-1"
+        assert [h["id"] for h in rag.search("docs", "hello there", k=1)] == ["doc-1"]
+        assert rag.upsert("docs", "hello again", id="doc-1") == "doc-1"  # same id, same point: an update
+        assert len(rag.search("docs", "hello", k=10)) == 1
+        assert rag.update("docs", "doc-1", metadata={"v": 2}) is True
+        assert rag.get("docs", "doc-1")["metadata"] == {"v": 2, "_rag_id": "doc-1"}
+        assert rag.delete("docs", "doc-1") is True
+        assert rag.delete("docs", "doc-1") is False  # gone: reported like the other stores
+        assert rag.get("docs", "doc-1") == {}
+
+    def test_a_uuid_id_keeps_its_point_id(self):
+        # Points written by earlier versions (UUID ids only) must still be found under the same id.
+        rag = self._rag()
+        point = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+        rag.upsert("docs", "x", id=point)
+        assert [p.id for p in rag._store._client.retrieve("docs", ids=[point])] == [point]
+
+    def test_reindex_with_plain_ids(self):
+        rag = self._rag()
+        assert rag.reindex([{"collection": "c", "text": "a", "id": "a-1"},
+                            {"collection": "c", "text": "b", "id": "b-1"}]) == 2
+        assert rag.get("c", "b-1")["text"] == "b"
+
+    def test_missing_collection_is_empty_not_an_error(self):
+        rag = self._rag()
+        assert rag.search("nope", "anything") == []
+        assert rag.get("nope", "x") == {}
+        assert rag.delete("nope", "x") is False

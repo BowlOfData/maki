@@ -1,4 +1,5 @@
 graft maki/test
+recursive-include maki/plugins *.py
 graft docs
 graft examples
 prune docs/ideas

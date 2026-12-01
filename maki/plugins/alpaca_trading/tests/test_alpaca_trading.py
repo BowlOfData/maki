@@ -1,5 +1,5 @@
 import pytest
-from .alpaca_trading import _normalize_symbol
+from ..alpaca_trading import _normalize_symbol
 
 
 @pytest.mark.parametrize("raw, expected", [
