@@ -6,9 +6,10 @@ Optional dependency: ``qdrant-client>=1.7``
 
 from __future__ import annotations
 
+import os
 import uuid
-from typing import Dict, List
-from urllib.parse import urlparse
+from typing import Dict, List, Optional
+from urllib.parse import parse_qs, urlparse
 
 from .base import VectorStore
 
@@ -23,10 +24,24 @@ except ImportError:
     _QDRANT_AVAILABLE = False
 
 
-class QdrantStore(VectorStore):
-    """Remote or local Qdrant vector store."""
+def _parse_bool(value: str) -> bool:
+    lowered = value.strip().lower()
+    if lowered in ("1", "true", "yes", "on"):
+        return True
+    if lowered in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"Invalid boolean for Qdrant DSN option 'https': {value!r}")
 
-    def __init__(self, dsn: str) -> None:
+
+class QdrantStore(VectorStore):
+    """Remote or local Qdrant vector store.
+
+    DSN: ``qdrant://host:port`` with an optional ``?https=true``. The API key comes from
+    *api_key* or the ``QDRANT_API_KEY`` environment variable, never from the DSN (DSNs end
+    up in logs and process listings). *https* overrides the DSN's ``https`` option.
+    """
+
+    def __init__(self, dsn: str, api_key: Optional[str] = None, https: Optional[bool] = None) -> None:
         if not _QDRANT_AVAILABLE:
             raise ImportError(
                 "qdrant-client is not installed. Run: pip install qdrant-client>=1.7"
@@ -34,7 +49,14 @@ class QdrantStore(VectorStore):
         parsed = urlparse(dsn)
         host = parsed.hostname or "localhost"
         port = parsed.port or 6333
-        self._client = QdrantClient(host=host, port=port)
+        query = parse_qs(parsed.query)
+        if "api_key" in query:
+            raise ValueError("Do not put the Qdrant API key in the DSN; pass api_key= or set QDRANT_API_KEY")
+        if https is None and "https" in query:
+            https = _parse_bool(query["https"][-1])
+        if api_key is None:
+            api_key = os.environ.get("QDRANT_API_KEY") or None
+        self._client = QdrantClient(host=host, port=port, api_key=api_key, https=https)
         self._dim: Dict[str, int] = {}
 
     def is_available(self) -> bool:

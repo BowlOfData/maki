@@ -33,6 +33,11 @@ class ToolPolicy:
             plugins that are safe to call from several threads. A turn that includes a
             ``DANGEROUS_METHODS`` call runs sequentially, in the order the model gave.
         max_workers: Thread cap when ``parallel`` is on.
+        text_tool_calls: Also run tool calls the model writes into its reply text as
+            ``<tool_call>...</tool_call>`` markup (some local model templates do this when
+            the server does not parse them into native calls). Off by default: any text the
+            model repeats, such as a fetched page quoting that markup, would otherwise be
+            able to call a tool. Only calls naming an offered tool are taken.
     """
     max_rounds: Optional[int] = None
     retries: int = 0
@@ -44,6 +49,7 @@ class ToolPolicy:
     retry_dangerous: bool = False
     parallel: bool = False
     max_workers: int = 4
+    text_tool_calls: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.retry_on, type):

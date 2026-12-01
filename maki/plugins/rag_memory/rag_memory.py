@@ -24,6 +24,7 @@ import os
 import re
 import uuid
 from typing import Any, Callable, Dict, List, Optional
+from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
@@ -70,18 +71,21 @@ class RagMemory:
         dsn: Optional[str] = None,
         embedder: Optional[Callable[[str], List[float]]] = None,
         embed_model: Optional[str] = None,
+        api_key: Optional[str] = None,
+        https: Optional[bool] = None,
     ) -> None:
         from .backends import store_from_dsn
 
         resolved_dsn = dsn or os.environ.get("RAG_DSN", "memory://")
-        self._store = store_from_dsn(resolved_dsn)
+        # api_key / https are backend options (Qdrant); None leaves the backend's default.
+        self._store = store_from_dsn(resolved_dsn, api_key=api_key, https=https)
         self.maki = maki_instance
         self._embedder = embedder
         self._embed_model = (
             embed_model
             or os.environ.get("RAG_EMBED_MODEL", _DEFAULT_EMBED_MODEL)
         )
-        logger.info("RagMemory initialised with DSN=%s embed_model=%s", resolved_dsn, self._embed_model)
+        logger.info("RagMemory initialised with DSN=%s embed_model=%s", _safe_dsn(resolved_dsn), self._embed_model)
 
     # ------------------------------------------------------------------
     # Embedding
@@ -139,7 +143,7 @@ class RagMemory:
         if not id:
             id = str(uuid.uuid4())
         embedding = self._embed(text)
-        return self._store.upsert(collection, id, text, embedding, metadata)
+        return self._store.upsert(collection, id, text, embedding, _with_rag_id(metadata, id))
 
     def update(
         self,
@@ -158,7 +162,7 @@ class RagMemory:
         new_text = text if text is not None else existing["text"]
         new_meta = metadata if metadata is not None else existing["metadata"]
         embedding = self._embed(new_text)
-        self._store.upsert(collection, id, new_text, embedding, new_meta)
+        self._store.upsert(collection, id, new_text, embedding, _with_rag_id(new_meta, id))
         return True
 
     # ------------------------------------------------------------------
@@ -339,12 +343,16 @@ def register_plugin(
     dsn: Optional[str] = None,
     embedder: Optional[Callable] = None,
     embed_model: Optional[str] = None,
+    api_key: Optional[str] = None,
+    https: Optional[bool] = None,
 ) -> RagMemory:
     return RagMemory(
         maki_instance=maki_instance,
         dsn=dsn,
         embedder=embedder,
         embed_model=embed_model,
+        api_key=api_key,
+        https=https,
     )
 
 
@@ -381,3 +389,18 @@ def _chunk_text(text: str, size: int, overlap: int) -> List[str]:
         chunks.append(" ".join(current))
 
     return [c for c in chunks if c.strip()]
+
+
+def _with_rag_id(metadata: Optional[Dict[str, Any]], id: str) -> Dict[str, Any]:
+    """A copy of *metadata* (the caller's dict is never changed) carrying the record id as
+    ``_rag_id``, so the id is in the payload too, where search filters can match it."""
+    payload = dict(metadata or {})
+    payload["_rag_id"] = id
+    return payload
+
+
+def _safe_dsn(dsn: str) -> str:
+    """*dsn* for a log line: scheme, host, port and path, without credentials or query options."""
+    parsed = urlparse(dsn)
+    host = parsed.netloc.rpartition("@")[2]  # drops user:password, keeps [ipv6] and the port as written
+    return f"{parsed.scheme}://{host}{parsed.path}"

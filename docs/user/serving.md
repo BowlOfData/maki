@@ -93,4 +93,4 @@ Workflow checkpoints can be stored as local JSON files (`LocalStateStore`) or in
 
 An optional `fallback:` list (`provider:model` strings or backend mappings) adds backends tried in order when the main one fails (see [Backends](backends.md#falling-back-to-another-backend)).
 
-An optional `tool_policy:` section in the agent YAML sets how tool calls run: `max_rounds`, `retries` (transient errors, with backoff), `parallel` and `max_workers`. Unknown fields are rejected at startup. See [Plugins](plugins.md#tool-schemas-retries-and-callbacks).
+An optional `tool_policy:` section in the agent YAML sets how tool calls run: `max_rounds`, `retries` (transient errors, with backoff), `parallel`, `max_workers` and `text_tool_calls` (off; run tool calls a local model writes as `<tool_call>` text). Unknown fields are rejected at startup. See [Plugins](plugins.md#tool-schemas-retries-and-callbacks).

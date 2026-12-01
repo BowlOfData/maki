@@ -273,3 +273,92 @@ def test_allowed_methods_are_callable():
     rag = _make_rag()
     for method in ALLOWED_METHODS:
         assert callable(getattr(rag, method, None)), f"Missing method: {method}"
+
+
+# ---------------------------------------------------------------------------
+# Record id in the payload, backend options, Qdrant connection settings
+# ---------------------------------------------------------------------------
+
+class TestRagIdInPayload:
+    def test_upsert_stores_id_without_touching_caller_metadata(self):
+        rag = _make_rag()
+        meta = {"author": "a"}
+        rag.upsert("c", "hello", metadata=meta, id="doc-1")
+        assert meta == {"author": "a"}
+        assert rag.get("c", "doc-1")["metadata"] == {"author": "a", "_rag_id": "doc-1"}
+
+    def test_update_with_new_metadata_keeps_the_id(self):
+        rag = _make_rag()
+        rag.upsert("c", "hello", id="doc-1")
+        rag.update("c", "doc-1", metadata={"v": 2})
+        assert rag.get("c", "doc-1")["metadata"] == {"v": 2, "_rag_id": "doc-1"}
+
+    def test_search_can_filter_on_the_id(self):
+        rag = _make_rag()
+        rag.upsert("c", "hello", id="a")
+        rag.upsert("c", "world", id="b")
+        hits = rag.search("c", "hello", filter={"_rag_id": "b"})
+        assert [h["id"] for h in hits] == ["b"]
+
+
+class TestBackendOptions:
+    def test_none_options_are_dropped(self):
+        assert isinstance(store_from_dsn("memory://", api_key=None, https=None), MemoryNumpyStore)
+
+    def test_unsupported_option_is_an_error(self):
+        with pytest.raises(ValueError, match="api_key"):
+            store_from_dsn("memory://", api_key="k")
+
+    def test_log_line_hides_credentials_and_query(self):
+        from .rag_memory import _safe_dsn
+        assert _safe_dsn("postgresql://u:secret@db:5432/x?sslmode=require") == "postgresql://db:5432/x"
+        assert _safe_dsn("qdrant://[::1]:6333") == "qdrant://[::1]:6333"
+        assert _safe_dsn("qdrant://h:notaport") == "qdrant://h:notaport"  # never raises
+        assert _safe_dsn("memory://") == "memory://"
+
+
+class TestQdrantSettings:
+    def _store(self, dsn, monkeypatch, **kw):
+        from .backends import qdrant
+        made = {}
+
+        def client(**kwargs):
+            made.update(kwargs)
+            return object()
+
+        monkeypatch.setattr(qdrant, "_QDRANT_AVAILABLE", True)
+        monkeypatch.setattr(qdrant, "QdrantClient", client, raising=False)
+        qdrant.QdrantStore(dsn, **kw)
+        return made
+
+    def test_defaults(self, monkeypatch):
+        monkeypatch.delenv("QDRANT_API_KEY", raising=False)
+        made = self._store("qdrant://h:7000", monkeypatch)
+        assert made == {"host": "h", "port": 7000, "api_key": None, "https": None}
+
+    def test_https_from_dsn_is_a_bool(self, monkeypatch):
+        assert self._store("qdrant://h?https=true", monkeypatch)["https"] is True
+        assert self._store("qdrant://h?https=0", monkeypatch)["https"] is False
+
+    def test_https_argument_wins_over_dsn(self, monkeypatch):
+        assert self._store("qdrant://h?https=true", monkeypatch, https=False)["https"] is False
+
+    def test_bad_https_value_raises(self, monkeypatch):
+        with pytest.raises(ValueError):
+            self._store("qdrant://h?https=maybe", monkeypatch)
+
+    def test_api_key_from_argument_or_env(self, monkeypatch):
+        monkeypatch.setenv("QDRANT_API_KEY", "from-env")
+        assert self._store("qdrant://h", monkeypatch)["api_key"] == "from-env"
+        assert self._store("qdrant://h", monkeypatch, api_key="arg")["api_key"] == "arg"
+
+    def test_api_key_in_dsn_is_refused(self, monkeypatch):
+        with pytest.raises(ValueError):
+            self._store("qdrant://h?api_key=secret", monkeypatch)
+
+    def test_https_alone_reaches_the_store(self, monkeypatch):
+        from .backends import qdrant
+        seen = {}
+        monkeypatch.setattr(qdrant, "QdrantStore", lambda dsn, **kw: seen.update(kw) or object())
+        store_from_dsn("qdrant://h", https=True)
+        assert seen == {"https": True}
