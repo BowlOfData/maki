@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 import uuid
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlparse
 
 from .base import VectorStore
@@ -105,7 +105,8 @@ class QdrantStore(VectorStore):
             return []  # like the other stores: nothing stored there yet
         qdrant_filter = None
         if filter:
-            conditions = [
+            # Typed as List[Any]: Filter.must takes a list of a wider condition union, and lists are invariant.
+            conditions: List[Any] = [
                 FieldCondition(key=field_name, match=MatchValue(value=value))
                 for field_name, value in filter.items()
             ]
