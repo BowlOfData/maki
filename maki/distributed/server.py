@@ -234,6 +234,22 @@ def _auth(
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+def _approver_auth(
+    request: Request,
+    credentials: Optional[HTTPAuthorizationCredentials] = Security(_bearer),
+) -> None:
+    """Auth for ``/approvals``. With an approver key, only that key is accepted there: the key that submits
+    tasks cannot approve their tool calls. Without one, the server's API key (if any) is used, as everywhere."""
+    approver_key: Optional[str] = request.app.state.approver_key
+    if approver_key is None:
+        _auth(request, credentials)
+        return
+    if credentials is None or not secrets.compare_digest(
+        credentials.credentials.encode("utf-8"), approver_key.encode("utf-8")
+    ):
+        raise HTTPException(status_code=401, detail="Unauthorized: /approvals needs the approver key")
+
+
 # ------------------------------------------------------------------
 # Health / info
 # ------------------------------------------------------------------
@@ -341,13 +357,14 @@ def _approvals(request: Request) -> TaskJobs:
 
 
 @router.get("/approvals")
-def list_approvals(request: Request, _: None = Depends(_auth)):
+def list_approvals(request: Request, _: None = Depends(_approver_auth)):
     """Tool calls waiting for a person: ``[{id, summary, requested_at, task_id}]``."""
     return {"approvals": _approvals(request).pending_approvals()}
 
 
 @router.post("/approvals/{approval_id}")
-def answer_approval(approval_id: str, req: ToolApprovalAnswer, request: Request, _: None = Depends(_auth)):
+def answer_approval(approval_id: str, req: ToolApprovalAnswer, request: Request,
+                    _: None = Depends(_approver_auth)):
     """Approve or refuse one waiting tool call; a refusal's ``note`` is passed to the model."""
     jobs = _approvals(request)
     if not APPROVAL_ID_PATTERN.fullmatch(approval_id):
@@ -611,7 +628,8 @@ def _store_approval(agent: Agent) -> Any:
 
 
 def create_app(agent: Agent, api_key: Optional[str] = None, judge: Optional[Agent] = None,
-               loop_caps: Optional[LoopCaps] = None, max_body_bytes: int = DEFAULT_BODY_LIMIT) -> FastAPI:
+               loop_caps: Optional[LoopCaps] = None, max_body_bytes: int = DEFAULT_BODY_LIMIT,
+               approver_key: Optional[str] = None) -> FastAPI:
     """
     Build and return a FastAPI application wrapping *agent*.
 
@@ -624,6 +642,8 @@ def create_app(agent: Agent, api_key: Optional[str] = None, judge: Optional[Agen
         loop_caps: Operator limits for remote loops (iterations, wall-clock, storage).
         max_body_bytes: Largest request body accepted anywhere (413 beyond it; ``/loop`` has its own,
                    smaller limit). Default 4 MiB.
+        approver_key: If set, ``GET/POST /approvals`` accept only this Bearer token, and ``api_key`` is not
+                   accepted there, so a caller cannot approve its own tool calls. Must differ from ``api_key``.
 
     With an ``api_key`` the interactive API docs (``/docs``, ``/redoc``, ``/openapi.json``) are switched
     off, since they are served without authentication; without one they stay on for development.
@@ -633,7 +653,13 @@ def create_app(agent: Agent, api_key: Optional[str] = None, judge: Optional[Agen
     docs: Dict[str, Any] = {} if api_key is None else {"docs_url": None, "redoc_url": None, "openapi_url": None}
     app = FastAPI(title="Maki Agent Server", version=_framework_version(), **docs)
     app.state.agent = agent
+    if approver_key is not None and not approver_key:
+        raise ValueError("approver_key must be a non-empty string or None")
+    if approver_key is not None and api_key is not None and secrets.compare_digest(
+            approver_key.encode("utf-8"), api_key.encode("utf-8")):
+        raise ValueError("approver_key must differ from api_key: with the same key a caller approves its own calls")
     app.state.api_key = api_key
+    app.state.approver_key = approver_key
     app.state.loop_jobs = LoopJobs(agent, judge, loop_caps) if judge is not None else None
     app.state.loop_heartbeat_seconds = 15.0
     app.state.task_jobs = TaskJobs(agent, _store_approval(agent))

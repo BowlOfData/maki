@@ -86,6 +86,8 @@ class AgentProxy:
         recovery_timeout:   Seconds before a HALF_OPEN probe is attempted.
         ssl_verify:         True (default), False, or path to a CA-bundle file.
         cert:               Client certificate: path string or (certfile, keyfile) tuple.
+        approver_key:       Bearer token for :meth:`list_approvals` / :meth:`answer_approval` on a server
+                            started with an approver key (``MAKI_APPROVER_KEY``); tasks still use *api_key*.
     """
 
     def __init__(
@@ -97,9 +99,11 @@ class AgentProxy:
         recovery_timeout: float = 60.0,
         ssl_verify: Union[bool, str] = True,
         cert: Optional[Any] = None,
+        approver_key: Optional[str] = None,
     ) -> None:
         self.endpoint = endpoint.rstrip("/")
         self._api_key = api_key
+        self._approver_key = approver_key  # sent instead of api_key to /approvals (servers with MAKI_APPROVER_KEY)
         self.approvals = False      # set by connect(): the server asks a person before some tool calls
         self.poll_interval = 1.0    # seconds between looks at a task on such a server
         self.poll_retries = 5       # failed looks in a row before giving up on that task
@@ -129,10 +133,12 @@ class AgentProxy:
     # Internal helpers
     # ------------------------------------------------------------------
 
-    def _headers(self, trace_id: Optional[str] = None, parent_span: Optional[str] = None) -> dict:
+    def _headers(self, trace_id: Optional[str] = None, parent_span: Optional[str] = None,
+                 key: Optional[str] = None) -> dict:
         h: dict = {}
-        if self._api_key:
-            h["Authorization"] = f"Bearer {self._api_key}"
+        key = key or self._api_key
+        if key:
+            h["Authorization"] = f"Bearer {key}"
         if trace_id:
             h[TRACE_HEADER] = trace_id
             if parent_span:
@@ -279,14 +285,17 @@ class AgentProxy:
             time.sleep(self.poll_interval)
 
     def list_approvals(self) -> List[dict]:
-        """Tool calls waiting for a person on the server: ``[{id, summary, requested_at, task_id}]``."""
-        return self._get("/approvals").json().get("approvals", [])
+        """Tool calls waiting for a person on the server: ``[{id, summary, requested_at, task_id}]``.
+        Sends ``approver_key`` when the proxy has one (a server with an approver key requires it)."""
+        r = self._http.get(self._url("/approvals"), headers=self._headers(key=self._approver_key))
+        return r.json().get("approvals", [])
 
     def answer_approval(self, approval_id: str, approve: bool, note: str = "") -> dict:
         """Approve or refuse one waiting tool call on the server; a refusal's *note* goes to the model."""
         if not isinstance(approval_id, str) or not APPROVAL_ID_PATTERN.fullmatch(approval_id):
             raise ValueError(f"not an approval id: {approval_id!r}")  # it becomes part of the URL path
-        return self._post(f"/approvals/{approval_id}", {"approve": bool(approve), "note": note}).json()
+        return self._http.post(self._url(f"/approvals/{approval_id}"), json={"approve": bool(approve), "note": note},
+                               headers=self._headers(key=self._approver_key)).json()
 
     def astream_task(self, task: str, context: Optional[Dict] = None, use_plugins: bool = False,
                      trace_id: Optional[str] = None):

@@ -114,7 +114,14 @@ approvals:
 
 On such a server `/execute` and `/stream` answer `409` and point to `/tasks`. `AgentProxy` reads `"approvals": true` from `/info` and switches by itself: `proxy.execute_task(...)` submits, polls, and returns the answer once someone has decided. `proxy.list_approvals()` and `proxy.answer_approval(id, approve, note)` answer from Python.
 
-- `maki serve` refuses to start with `approvals:` on a non-loopback address without an API key: anyone who can reach the port could approve. A config whose `approvals:` covers the default (dangerous) tools while `allow_dangerous_tools` is false is refused too: nobody would ever be asked.
+- Give approvers their own key. Start the server with `MAKI_APPROVER_KEY` (or `--approver-key`) set: `/approvals` then accepts only that key, and the API key that submits tasks gets `401` there, so a caller cannot approve its own tool calls. The approver key does not run tasks either. Give it only to the people who approve:
+
+    ```bash
+    MAKI_API_KEY=... MAKI_APPROVER_KEY=... maki serve --config agent.yaml --host 0.0.0.0
+    ```
+
+    From Python, pass it as `AgentProxy(..., approver_key=...)`; it is sent to `list_approvals()` and `answer_approval()` only.
+- `maki serve` refuses to start with `approvals:` on a non-loopback address without both an API key and an approver key, or with the approver key equal to the API key. On loopback it starts without an approver key but warns that callers can then approve their own calls. A config whose `approvals:` covers the default (dangerous) tools while `allow_dangerous_tools` is false is refused too: nobody would ever be asked.
 - If `AgentProxy` loses contact while polling, it retries a few times (`poll_retries`, default 5) and then raises a non-retryable `MakiAPIError` naming the task: retrying the whole call would run the task, and its tools, twice.
 - Tasks run one at a time, at most 32 wait (`503` beyond), and finished tasks are kept for an hour. Tasks and pending approvals live in memory: a restart loses them.
 - `/tasks` also works on a server without approvals, for callers that prefer polling to a long request.

@@ -361,6 +361,114 @@ class TestYamlAndServe(unittest.TestCase):
         _refuse_open_loops(argparse.Namespace(api_key=None, host="0.0.0.0"), self.load("approvals: false\n"))
 
 
+class TestApproverKey(unittest.TestCase):
+    """With an approver key, the key that submits tasks cannot approve their tool calls."""
+
+    TASK, APPROVER = "task-key", "approver-key"
+
+    def bearer(self, key):
+        return {"Authorization": f"Bearer {key}"}
+
+    def client(self, agent, **kw):
+        return TestClient(create_app(agent, **kw), raise_server_exceptions=True)
+
+    def test_only_the_approver_key_opens_approvals(self):
+        agent = make_agent([_r("", [SAVE]), _r("saved it")])
+        client = self.client(agent, api_key=self.TASK, approver_key=self.APPROVER)
+        task_id = client.post("/tasks", json={"task": "save milk", "use_plugins": True},
+                              headers=self.bearer(self.TASK)).json()["task_id"]
+        self.assertEqual(client.get("/approvals", headers=self.bearer(self.TASK)).status_code, 401)
+        self.assertEqual(client.get("/approvals").status_code, 401)
+        pending = wait_for(lambda: client.get("/approvals", headers=self.bearer(self.APPROVER)).json()["approvals"])
+        refused = client.post(f"/approvals/{pending[0]['id']}", json={"approve": True}, headers=self.bearer(self.TASK))
+        self.assertEqual(refused.status_code, 401)
+        self.assertEqual(agent.plugins["notes"].saved, [])  # the caller's own approval did nothing
+        ok = client.post(f"/approvals/{pending[0]['id']}", json={"approve": True}, headers=self.bearer(self.APPROVER))
+        self.assertEqual(ok.json()["status"], "approved")
+        done = wait_for(lambda: (v := client.get(f"/tasks/{task_id}", headers=self.bearer(self.TASK)).json())
+                        ["status"] == "done" and v)
+        self.assertEqual(done["result"], "saved it")
+        self.assertEqual(agent.plugins["notes"].saved, ["milk"])
+
+    def test_the_approver_key_does_not_run_tasks(self):
+        client = self.client(make_agent([_r("x")]), api_key=self.TASK, approver_key=self.APPROVER)
+        self.assertEqual(client.post("/tasks", json={"task": "x"}, headers=self.bearer(self.APPROVER)).status_code, 401)
+        self.assertEqual(client.get("/info", headers=self.bearer(self.APPROVER)).status_code, 401)
+
+    def test_without_an_approver_key_the_api_key_still_approves(self):
+        client = self.client(make_agent([_r("x")]), api_key=self.TASK)
+        self.assertEqual(client.get("/approvals", headers=self.bearer(self.TASK)).status_code, 200)
+
+    def test_create_app_refuses_a_reused_or_empty_key(self):
+        agent = make_agent([_r("x")])
+        with self.assertRaises(ValueError):
+            create_app(agent, api_key="same", approver_key="same")
+        with self.assertRaises(ValueError):
+            create_app(agent, approver_key="")
+        create_app(agent, approver_key=self.APPROVER)  # loopback-style: no task key, approvers still need theirs
+
+    def test_proxy_sends_the_approver_key_only_to_approvals(self):
+        agent = make_agent([_r("", [SAVE]), _r("saved")])
+        app = create_app(agent, api_key=self.TASK, approver_key=self.APPROVER)
+        with patch("maki.distributed.proxy.Connector", return_value=_make_connector(app)):
+            caller = AgentProxy(endpoint="http://fake-host:8100", api_key=self.TASK)
+            approver = AgentProxy(endpoint="http://fake-host:8100", api_key=self.TASK, approver_key=self.APPROVER)
+        caller.poll_interval = 0.01
+        with self.assertRaises(MakiAPIError):
+            caller.list_approvals()
+
+        def approve_later():
+            pending = wait_for(lambda: approver.list_approvals())
+            approver.answer_approval(pending[0]["id"], True)
+        threading.Thread(target=approve_later, daemon=True).start()
+        self.assertEqual(caller.execute_task("save milk", use_plugins=True), "saved")
+
+
+class TestServeApproverKey(unittest.TestCase):
+
+    def setUp(self):
+        pytest.importorskip("yaml", reason="PyYAML not installed")
+
+    def cfg(self, approvals=True):
+        agent = make_agent([_r("x")], approval=approvals)
+        return argparse.Namespace(agent=agent)
+
+    def check(self, cfg, **kw):
+        import contextlib
+        import io
+        from maki.__main__ import _check_approver_key
+        args = argparse.Namespace(**{"api_key": "task", "approver_key": None, "host": "0.0.0.0", **kw})
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            _check_approver_key(args, cfg)
+        return err.getvalue()
+
+    def test_off_loopback_needs_an_approver_key(self):
+        with self.assertRaises(SystemExit):
+            self.check(self.cfg())
+        self.assertEqual(self.check(self.cfg(), approver_key="approver"), "")
+
+    def test_reusing_the_api_key_is_refused(self):
+        with self.assertRaises(SystemExit):
+            self.check(self.cfg(), approver_key="task")
+        with self.assertRaises(SystemExit):
+            self.check(self.cfg(), approver_key="task", host="127.0.0.1")
+
+    def test_loopback_without_one_warns(self):
+        self.assertIn("can also approve", self.check(self.cfg(), host="127.0.0.1"))
+
+    def test_a_key_without_approvals_warns_and_is_unused(self):
+        self.assertIn("not used", self.check(self.cfg(approvals=False), approver_key="approver"))
+        self.assertEqual(self.check(self.cfg(approvals=False)), "")
+
+    def test_key_comes_from_the_environment(self):
+        from maki.__main__ import _resolve_api_key
+        args = argparse.Namespace(api_key=None, approver_key=None)
+        with patch.dict(os.environ, {"MAKI_API_KEY": "t", "MAKI_APPROVER_KEY": "a"}):
+            _resolve_api_key(args)
+        self.assertEqual((args.api_key, args.approver_key), ("t", "a"))
+
+
 class TestProxy(unittest.TestCase):
 
     def proxy(self, agent):
