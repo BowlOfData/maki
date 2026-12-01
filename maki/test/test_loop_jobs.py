@@ -377,7 +377,7 @@ class RestartTests(JobsTestBase):
         long_ago = time.time() - 40 * 86400
         os.utime(os.path.join(self.tmp.name, job.id, "state.json"), (long_ago, long_ago))
         self.assertEqual(jobs.prune(), 1)
-        self.assertEqual(os.listdir(approvals), [])
+        self.assertEqual([f for f in os.listdir(approvals) if f != ".lock"], [])  # the lock file stays
 
     def test_a_hand_edited_checkpoint_is_a_clean_error_not_a_crash(self):
         import json

@@ -48,6 +48,77 @@ Interceptors run **before** the agent's own tool checks (allowed methods, `DANGE
 | `DenyTools(deny=(), allow=None)` | blocks tools by `plugin__method` name (`*` and `?` match); `allow` blocks everything not listed; deny wins |
 | `MaxArgChars(limit)` | blocks a call with a text argument longer than `limit` (it blocks instead of cutting: a cut argument changes what the tool does) |
 
+## Asking a person: `ToolApproval`
+
+`ToolApproval` holds a tool call until someone approves it. By default it covers the methods a plugin marks as dangerous (file writes, FTP transfers, trades); pass `tools=["file_writer__*"]` (or `["*"]`) to choose.
+
+```python
+from maki import Agent, ToolApproval, ask_on_console
+
+agent = Agent("writer", backend, allow_dangerous_tools=True,
+              middleware=[ToolApproval(ask=ask_on_console)])
+```
+
+```text
+[writer] wants to run: file_writer__write_file({"path": "notes.md", "content": "..."})
+Allow? [y/N, or type a reason to refuse]:
+```
+
+`ask` can be any function `(agent, call) -> True | False | "reason"`: a GUI dialog, a chat message, a policy check. A refusal, with or without a reason, goes back to the model as the tool's result (`a person refused this call: <reason>`), and the task continues. Without a terminal, `ask_on_console` refuses: nobody is there to say yes.
+
+When the person is somewhere else, use a store instead. The call is written as a pending request and the run waits for an answer, up to `timeout` seconds (default 300):
+
+```python
+from maki.agents import LocalApprovalStore
+
+agent = Agent("writer", backend, allow_dangerous_tools=True,
+              middleware=[ToolApproval(store=LocalApprovalStore(), timeout=600)])
+```
+
+```bash
+maki approvals list                                  # tools-writer  file_writer__write_file-3fa2...  12s ago  file_writer__write_file({...})
+maki approvals approve tools-writer file_writer__write_file-3fa2...
+maki approvals reject tools-writer file_writer__write_file-3fa2... --note "write to drafts/ instead"
+```
+
+Rules:
+
+- **One approval, one call.** An approval is bound to the call's name and arguments (a hash), and is used up by that call: the next call, even an identical one, asks again. Parallel identical calls cannot share one approval.
+- **Approval does not widen what the agent may do.** A dangerous method still needs `Agent(allow_dangerous_tools=True)`. Calls the agent would refuse anyway (unknown tool, method not allowed, dangerous without the flag, bad arguments) are refused without asking anyone.
+- **No answer is a no.** A timeout refuses the call and removes the request.
+- **Only a decision made while the call waits counts.** A decision already on file when a call starts (a late answer to a call that timed out, for example) is dropped and the person is asked again, so it can never approve a later call. Spent and expired requests are removed, so a store does not grow.
+- Summaries show the call's arguments with credential-looking query parameters (`?api_key=...`) masked. Characters that could make a call look like another one (terminal escapes, text-direction overrides, invisible characters) are shown as `\uNNNN`. A call longer than 20,000 characters is cut in the middle with a marker saying how much is hidden; refuse a call you cannot see whole.
+- `approval.answer(agent_name, id, approve, note=...)` decides a request in step with the waiting call: an answer either counts or, if the call has already timed out or been answered, raises `KeyError`. It is never reported as accepted and then lost. `POST /approvals/{id}` uses it (a late answer gets `404`).
+- The agent's task lock is held while it waits, so other tasks for the same agent wait too.
+- With a [checkpoint](checkpoint.md), a run killed while waiting asks again for the same call on `resume()`. A request still pending with the same content is reused and an answer given after the run resumed counts; one given while nothing waited is dropped (see above).
+- On `maki serve`, see the next section.
+
+### Approval on a server
+
+Add an `approvals:` section to the server YAML. People answer over HTTP, and tasks run in the background so that no request stays open while someone decides:
+
+```yaml
+allow_dangerous_tools: true
+plugins: [file_writer]
+approvals:
+  tools: ["file_writer__*"]   # optional; default: the methods plugins mark as dangerous
+  timeout: 600                # optional; seconds a call waits before it is refused (default 600)
+```
+
+| Endpoint | Does |
+|---|---|
+| `POST /tasks` | runs a task in the background; answers `202 {task_id, trace_id}` |
+| `GET /tasks/{task_id}` | `status` (`queued`, `running`, `done`, `failed`), `result` or `error` (`{status, detail}`), and the pending `approvals` while it waits |
+| `GET /approvals` | the calls waiting for a person: `[{id, summary, requested_at, task_id}]` |
+| `POST /approvals/{id}` | `{"approve": true}` or `{"approve": false, "note": "why"}`; the note goes to the model |
+
+On such a server `/execute` and `/stream` answer `409` and point to `/tasks`. `AgentProxy` reads `"approvals": true` from `/info` and switches by itself: `proxy.execute_task(...)` submits, polls, and returns the answer once someone has decided. `proxy.list_approvals()` and `proxy.answer_approval(id, approve, note)` answer from Python.
+
+- `maki serve` refuses to start with `approvals:` on a non-loopback address without an API key: anyone who can reach the port could approve. A config whose `approvals:` covers the default (dangerous) tools while `allow_dangerous_tools` is false is refused too: nobody would ever be asked.
+- If `AgentProxy` loses contact while polling, it retries a few times (`poll_retries`, default 5) and then raises a non-retryable `MakiAPIError` naming the task: retrying the whole call would run the task, and its tools, twice.
+- Tasks run one at a time, at most 32 wait (`503` beyond), and finished tasks are kept for an hour. Tasks and pending approvals live in memory: a restart loses them.
+- `/tasks` also works on a server without approvals, for callers that prefer polling to a long request.
+
 ## On a `maki serve` server
 
 The same built-ins can be chosen by name in the server YAML. Nothing is imported from the config, so a config file cannot run code.

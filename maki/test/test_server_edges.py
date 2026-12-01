@@ -201,7 +201,7 @@ class TestResponseShapes(unittest.TestCase):
         health = client.get("/health").json()
         self.assertEqual((health["status"], health["name"], health["role"]), ("ok", "agent-one", "tester"))
         info = client.get("/info").json()
-        self.assertEqual(set(info), {"agent_id", "name", "role", "plugins", "backend", "model"})
+        self.assertEqual(set(info), {"agent_id", "name", "role", "plugins", "backend", "model", "approvals"})
         self.assertEqual(info["plugins"], [])
 
     def test_history_can_be_cleared(self):

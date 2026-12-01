@@ -58,13 +58,25 @@ def _warn_if_exposed(args: argparse.Namespace) -> None:
 
 
 def _refuse_open_loops(args: argparse.Namespace, server_cfg) -> None:
-    """Exit unless loops are off, or the server is loopback-only or has an API key."""
-    if server_cfg.judge is None or args.api_key or _is_loopback(args.host):
+    """Exit unless loops and approvals are off, or the server is loopback-only or has an API key."""
+    if args.api_key or _is_loopback(args.host):
+        return
+    if _has_approvals(server_cfg.agent):
+        print("Error: tool approval is enabled (the config has an 'approvals:' section) but the server would "
+              f"listen on {args.host} without --api-key; anyone who can reach it could approve tool calls. "
+              "Pass --api-key, bind to 127.0.0.1, or remove the 'approvals:' section.", file=sys.stderr)
+        sys.exit(1)
+    if server_cfg.judge is None:
         return
     print("Error: loops are enabled (the config has a 'judge:' section) but the server would listen on "
           f"{args.host} without --api-key; anyone who can reach it could start and approve loops. "
           "Pass --api-key, bind to 127.0.0.1, or remove the 'judge:' section.", file=sys.stderr)
     sys.exit(1)
+
+
+def _has_approvals(agent) -> bool:
+    from .tool_approval import ToolApproval
+    return any(isinstance(i, ToolApproval) and i.store is not None for i in getattr(agent, "middleware", None) or ())
 
 
 def _cmd_serve(args: argparse.Namespace) -> None:
@@ -115,6 +127,8 @@ def _cmd_serve(args: argparse.Namespace) -> None:
     print(f"  Plugins       {list(agent.plugins.keys()) or 'none'}")
     loops = f"enabled (judge: {server_cfg.judge.name})" if server_cfg.judge else "disabled (no judge: section)"
     print(f"  Loops         {loops}")
+    approvals = "enabled (GET/POST /approvals; tasks go through /tasks)" if _has_approvals(agent) else "disabled"
+    print(f"  Approvals     {approvals}")
 
     # Without a bound, stopping the server (a deploy, a SIGTERM) waits for the slowest model call.
     uvicorn_kwargs: dict = {"host": args.host, "port": args.port,
@@ -166,11 +180,19 @@ def main() -> None:
     from .trace import add_cli_arguments as add_trace_arguments
     add_trace_arguments(trace)
 
+    # maki approvals
+    approvals = sub.add_parser("approvals", help="Answer tool calls waiting for approval (ToolApproval with a store)")
+    from .tool_approval import add_cli_arguments as add_approval_arguments
+    add_approval_arguments(approvals)
+
     args = parser.parse_args()
     configure_logging()
 
     if args.command == "serve":
         _cmd_serve(args)
+    elif args.command == "approvals":
+        from .tool_approval import run_cli as run_approvals_cli
+        raise SystemExit(run_approvals_cli(args))
     elif args.command == "trace":
         from .trace import run_cli as run_trace_cli
         raise SystemExit(run_trace_cli(args))

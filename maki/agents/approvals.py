@@ -11,6 +11,7 @@ scheduling everything downstream; re-running ``run_workflow`` with the same
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -21,7 +22,13 @@ import time
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
+
+try:  # a lock the other processes sharing the folder see too (the agent and ``maki approvals`` on the CLI)
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None  # type: ignore[assignment]
+    import msvcrt
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +130,19 @@ class ApprovalStore(ABC):
         self._save(rec)
         return rec
 
+    def close(self, workflow_id: str, task: str, status: str) -> None:
+        """Mark a request as finished with *status* (``"used"``, ``"timed_out"``, ...), so the next
+        :meth:`check` for it opens a fresh request instead of reusing the old decision."""
+        rec = self._load(workflow_id, task)
+        if rec is not None:
+            rec.status = status
+            self._save(rec)
+
+    def forget(self, workflow_id: str, task: str) -> None:
+        """Remove one request. Stores that cannot delete mark it ``"forgotten"`` instead (which, like any
+        finished status, makes the next :meth:`check` open a fresh request)."""
+        self.close(workflow_id, task, "forgotten")
+
     def _require_open(self, workflow_id: str, task: str, key: Optional[str]) -> ApprovalRecord:
         rec = self._load(workflow_id, task)
         if rec is None:
@@ -153,6 +173,10 @@ class InMemoryApprovalStore(ApprovalStore):
             for key in [k for k in self._records if k[0] == workflow_id]:
                 del self._records[key]
 
+    def forget(self, workflow_id: str, task: str) -> None:
+        with self._lock:
+            self._records.pop((workflow_id, task), None)
+
     def list_pending(self, workflow_id: Optional[str] = None) -> List[ApprovalRecord]:
         with self._lock:
             return [ApprovalRecord(**r.to_dict()) for (wf, _), r in self._records.items()
@@ -171,6 +195,47 @@ class LocalApprovalStore(ApprovalStore):
         os.makedirs(self.base_dir, exist_ok=True)
         self._lock = threading.Lock()
 
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Hold the store for one read or read-modify-write, against threads and other processes alike: the
+        thread lock, then an exclusive lock on ``base_dir/.lock``. Without the file lock, two processes that
+        update the same workflow file at once would each write back their own copy, and one update is lost."""
+        with self._lock:
+            fd = os.open(os.path.join(self.base_dir, ".lock"), os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_EX)
+                else:
+                    msvcrt.locking(fd, msvcrt.LK_LOCK, 1)  # retries for about 10 s, then raises OSError
+                try:
+                    yield
+                finally:
+                    if fcntl is not None:
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    else:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+            finally:
+                os.close(fd)
+
+    def _write(self, workflow_id: str, data: Dict[str, dict]) -> None:
+        """Replace the workflow's file with *data* (atomically); remove it when *data* is empty. Hold _locked()."""
+        if not data:
+            try:
+                os.unlink(self._path(workflow_id))
+            except FileNotFoundError:
+                pass
+            return
+        fd, tmp = tempfile.mkstemp(dir=self.base_dir, suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2)
+            os.replace(tmp, self._path(workflow_id))
+        except BaseException:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
+
     def _path(self, workflow_id: str) -> str:
         return os.path.join(self.base_dir, f"{_safe(workflow_id)}.json")
 
@@ -182,33 +247,32 @@ class LocalApprovalStore(ApprovalStore):
             return {}
 
     def _load(self, workflow_id: str, task: str) -> Optional[ApprovalRecord]:
-        with self._lock:
+        with self._locked():
             data = self._read(workflow_id).get(task)
         return ApprovalRecord(**data) if data else None
 
     def _save(self, record: ApprovalRecord) -> None:
-        with self._lock:
+        with self._locked():
             data = self._read(record.workflow_id)
             data[record.task] = record.to_dict()
-            fd, tmp = tempfile.mkstemp(dir=self.base_dir, suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    json.dump(data, fh, indent=2)
-                os.replace(tmp, self._path(record.workflow_id))
-            except BaseException:
-                if os.path.exists(tmp):
-                    os.unlink(tmp)
-                raise
+            self._write(record.workflow_id, data)
 
     def discard(self, workflow_id: str) -> None:
-        with self._lock:
+        with self._locked():
             try:
                 os.unlink(self._path(workflow_id))
             except FileNotFoundError:
                 pass
 
+    def forget(self, workflow_id: str, task: str) -> None:
+        with self._locked():
+            data = self._read(workflow_id)
+            if task in data:
+                del data[task]
+                self._write(workflow_id, data)
+
     def list_pending(self, workflow_id: Optional[str] = None) -> List[ApprovalRecord]:
-        with self._lock:
+        with self._locked():
             files = ([self._path(workflow_id)] if workflow_id is not None else
                      [os.path.join(self.base_dir, f) for f in sorted(os.listdir(self.base_dir))
                       if f.endswith(".json")])
