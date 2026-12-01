@@ -73,6 +73,9 @@ class LoopCaps:
     loop_dir_base: str = field(default_factory=lambda: os.path.dirname(default_loop_dir("x")))
     max_tokens: Optional[int] = None  # cap on a remote loop's token budget; None = callers may leave it unset
     retention_days: Optional[float] = 14.0  # finished server loops older than this are deleted; None = keep
+    # Gate every remote loop before each iteration, whatever the caller asks: with it off, a caller decides
+    # (``require_approval``) and can simply start an ungated loop. Resumed loops are gated too.
+    require_approval: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.max_iterations, bool) or not isinstance(self.max_iterations, int) \
@@ -85,6 +88,8 @@ class LoopCaps:
             raise ValueError("LoopCaps.max_tokens must be an integer >= 1 (or None)")
         if self.retention_days is not None and not (self.retention_days > 0 and math.isfinite(self.retention_days)):
             raise ValueError("LoopCaps.retention_days must be > 0 (or None to keep everything)")
+        if not isinstance(self.require_approval, bool):
+            raise ValueError("LoopCaps.require_approval must be true or false")
 
 
 def _usable_state(state: Any) -> bool:
@@ -333,7 +338,8 @@ class LoopJobs:
                         stall_limit=3 if stall_limit is None else stall_limit, context=mode,
                         use_plugins=bool(use_plugins), loop_id=loop_id, max_tokens=tokens,
                         loop_dir=os.path.join(self.caps.loop_dir_base, safe_id(loop_id)))
-        return self._launch(LoopJob(loop_id, spec.goal, reqs), spec, resume=False, gated=bool(require_approval))
+        return self._launch(LoopJob(loop_id, spec.goal, reqs), spec, resume=False,
+                            gated=bool(require_approval) or self.caps.require_approval)
 
     def _tokens_limit(self, requested: Optional[int]) -> Optional[int]:
         cap = self.caps.max_tokens
@@ -390,7 +396,7 @@ class LoopJobs:
         spent = state.get("tokens")
         job = LoopJob(loop_id, spec.goal, reqs, base_tokens=spent if isinstance(spent, int) else 0)
         return self._launch(job, spec, resume=True,
-                            gated=bool(state.get("uses_approvals")))
+                            gated=bool(state.get("uses_approvals")) or self.caps.require_approval)
 
     def _launch(self, job: LoopJob, spec: LoopSpec, resume: bool, gated: bool = False) -> LoopJob:
         with self._lock:

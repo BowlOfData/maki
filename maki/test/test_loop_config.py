@@ -53,6 +53,12 @@ class ServerConfigTests(unittest.TestCase):
         self.assertEqual((cfg.loop_caps.max_iterations, cfg.loop_caps.max_seconds), (7, 90.0))
         self.assertEqual(cfg.loop_caps.loop_dir_base, os.path.expanduser("~/x-loops"))
 
+    def test_require_approval(self):
+        self.assertFalse(self.load("name: a\n").loop_caps.require_approval)
+        self.assertTrue(self.load("name: a\nloop:\n  require_approval: true\n").loop_caps.require_approval)
+        with self.assertRaises(ValueError):
+            self.load("name: a\nloop:\n  require_approval: 'yes'\n")
+
     def test_retention_days(self):
         self.assertEqual(self.load("name: a\n").loop_caps.retention_days, 14.0)
         self.assertEqual(self.load("name: a\nloop:\n  retention_days: 2\n").loop_caps.retention_days, 2.0)

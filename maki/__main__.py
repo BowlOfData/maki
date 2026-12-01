@@ -72,6 +72,7 @@ def _check_approver_key(args: argparse.Namespace, server_cfg) -> None:
     approver_key = getattr(args, "approver_key", None)
     tool_approvals = _has_approvals(server_cfg.agent)
     loops = getattr(server_cfg, "judge", None) is not None
+    forced_loop_gate = loops and getattr(getattr(server_cfg, "loop_caps", None), "require_approval", False) is True
     if not tool_approvals and not loops:
         if approver_key:
             print("Warning: an approver key is set but the config has neither an 'approvals:' nor a 'judge:' "
@@ -83,11 +84,12 @@ def _check_approver_key(args: argparse.Namespace, server_cfg) -> None:
         sys.exit(1)
     if approver_key:
         return
-    if tool_approvals and not _is_loopback(args.host):
-        print(f"Error: tool approval is enabled (the config has an 'approvals:' section) and the server would "
-              f"listen on {args.host} without an approver key; then any caller could approve its own tool calls. "
-              "Set MAKI_APPROVER_KEY (and give it only to the people who approve), or bind to 127.0.0.1.",
-              file=sys.stderr)
+    if (tool_approvals or forced_loop_gate) and not _is_loopback(args.host):
+        what = "tool approval is enabled (the config has an 'approvals:' section)" if tool_approvals else \
+            "every loop needs approval (loop.require_approval: true)"
+        print(f"Error: {what} and the server would listen on {args.host} without an approver key; then any "
+              "caller could approve its own work. Set MAKI_APPROVER_KEY (and give it only to the people who "
+              "approve), or bind to 127.0.0.1.", file=sys.stderr)
         sys.exit(1)
     what = " and ".join(w for w, on in (("tool calls", tool_approvals), ("loop iterations", loops)) if on)
     print(f"Warning: no approver key, so whoever can call this server can also approve its {what}. "
@@ -168,6 +170,8 @@ def _cmd_serve(args: argparse.Namespace) -> None:
     print(f"  TLS           {'enabled' if args.tls_cert else 'disabled'}")
     print(f"  Plugins       {list(agent.plugins.keys()) or 'none'}")
     loops = f"enabled (judge: {server_cfg.judge.name})" if server_cfg.judge else "disabled (no judge: section)"
+    if server_cfg.judge and getattr(server_cfg.loop_caps, "require_approval", False) is True:
+        loops += "; every loop needs approval"
     print(f"  Loops         {loops}")
     approvals = ("enabled (GET/POST /approvals; tasks go through /tasks)" if _has_approvals(agent)
                  else "disabled")

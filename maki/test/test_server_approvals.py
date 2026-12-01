@@ -429,9 +429,11 @@ class TestServeApproverKey(unittest.TestCase):
     def setUp(self):
         pytest.importorskip("yaml", reason="PyYAML not installed")
 
-    def cfg(self, approvals=True, judge=False):
+    def cfg(self, approvals=True, judge=False, gate_loops=False):
+        from maki.distributed.loop_jobs import LoopCaps
         agent = make_agent([_r("x")], approval=approvals)
-        return argparse.Namespace(agent=agent, judge=MagicMock() if judge else None)
+        return argparse.Namespace(agent=agent, judge=MagicMock() if judge else None,
+                                  loop_caps=LoopCaps(require_approval=gate_loops))
 
     def check(self, cfg, **kw):
         import contextlib
@@ -470,6 +472,13 @@ class TestServeApproverKey(unittest.TestCase):
         self.assertEqual(self.check(self.cfg(approvals=False, judge=True), approver_key="approver"), "")
         with self.assertRaises(SystemExit):
             self.check(self.cfg(approvals=False, judge=True), approver_key="task")
+
+    def test_an_operator_gate_on_loops_needs_an_approver_key_off_loopback(self):
+        with self.assertRaises(SystemExit):
+            self.check(self.cfg(approvals=False, judge=True, gate_loops=True))
+        self.assertEqual(self.check(self.cfg(approvals=False, judge=True, gate_loops=True), approver_key="a"), "")
+        self.assertIn("loop iterations", self.check(self.cfg(approvals=False, judge=True, gate_loops=True),
+                                                    host="127.0.0.1"))
 
     def test_key_comes_from_the_environment(self):
         from maki.__main__ import _resolve_api_key

@@ -103,6 +103,7 @@ loop:
   max_seconds: 3600
   max_tokens: 200000
   retention_days: 14     # finished loops older than this are deleted
+  require_approval: false  # true: every remote loop waits for a person before each iteration
 ```
 
 | Endpoint | Purpose |
@@ -130,7 +131,9 @@ approver.approve_loop(gated.loop_id, True)                     # the person who 
 proxy.resume_loop(gated.loop_id)                               # the caller continues
 ```
 
-To keep approving to the people who should approve, start the server with an approver key (`MAKI_APPROVER_KEY`, or `--approver-key`), different from the API key. `POST /loop/{id}/approval` then accepts only that key, so whoever starts a loop cannot approve it; the approver key cannot start, steer or resume loops. Without an approver key, anyone holding the API key can approve, and `maki serve` warns about it at startup. The same key covers tool approvals (see [Approval on a server](middleware.md#approval-on-a-server)).
+To keep approving to the people who should approve, start the server with an approver key (`MAKI_APPROVER_KEY`, or `--approver-key`), different from the API key. `POST /loop/{id}/approval` then accepts only that key, so whoever starts a loop cannot approve it; the approver key cannot start, steer or resume loops. Without an approver key, anyone holding the API key can approve, and `maki serve` warns about it at startup.
+
+`require_approval` in `POST /loop` is the caller's choice, so a caller can also start a loop with no gate at all. To make every remote loop wait for a person, set `require_approval: true` under `loop:` in the server YAML: then the caller's value is ignored, loops resumed later are gated too, and `maki serve` refuses to start on a non-loopback address without an approver key. The same key covers tool approvals (see [Approval on a server](middleware.md#approval-on-a-server)).
 
 !!! note
     Cancel and the token budget take effect between iterations.

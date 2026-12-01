@@ -67,6 +67,7 @@ loop:                       # optional caps for remote loops
   max_tokens: 200000        # optional cap on a loop's token budget (maker + judge); default none
   loop_dir_base: ~/.maki/loops
   retention_days: 14        # finished loops older than this are deleted (null = keep all)
+  require_approval: false   # true: a person (approver key) approves every remote loop before each iteration
 
 Install optional dependencies before use:
     pip install "maki-framework[distributed]"
@@ -280,7 +281,7 @@ def load_agent_from_config(path: str) -> Agent:
 
 
 _JUDGE_KEYS = {"backend", "model", "base_url", "temperature", "instructions"}  # think/json are forced
-_LOOP_KEYS = {"max_iterations", "max_seconds", "max_tokens", "loop_dir_base", "retention_days"}
+_LOOP_KEYS = {"max_iterations", "max_seconds", "max_tokens", "loop_dir_base", "retention_days", "require_approval"}
 
 
 def _judge_from_cfg(agent_name: str, section: dict) -> Agent:
@@ -309,6 +310,10 @@ def _caps_from_cfg(section: dict) -> LoopCaps:
         kwargs["max_tokens"] = section["max_tokens"]
     if "retention_days" in section:
         kwargs["retention_days"] = None if section["retention_days"] is None else float(section["retention_days"])
+    if "require_approval" in section:
+        if not isinstance(section["require_approval"], bool):
+            raise ValueError("'loop.require_approval' must be true or false")
+        kwargs["require_approval"] = section["require_approval"]
     if section.get("loop_dir_base"):
         kwargs["loop_dir_base"] = os.path.abspath(os.path.expanduser(str(section["loop_dir_base"])))
     return LoopCaps(**kwargs)
