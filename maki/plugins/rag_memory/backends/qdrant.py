@@ -33,6 +33,21 @@ def _parse_bool(value: str) -> bool:
     raise ValueError(f"Invalid boolean for Qdrant DSN option 'https': {value!r}")
 
 
+# Qdrant point ids must be UUIDs or unsigned integers. Any other id ("doc-1", "notes/a.md#3") is stored under
+# a UUID derived from it (uuid5 in this namespace, so the same id always lands on the same point) and kept in the
+# payload as _rag_id, which is what this store hands back. UUID ids are used as they are, so points written
+# before this mapping existed keep their ids.
+_ID_NAMESPACE = uuid.UUID("6f1c3a52-6b5e-4a0f-9d3c-6d61b1f0a7e2")
+_ID_KEY = "_rag_id"
+
+
+def _point_id(id: str) -> str:
+    try:
+        return str(uuid.UUID(str(id)))
+    except ValueError:
+        return str(uuid.uuid5(_ID_NAMESPACE, str(id)))
+
+
 class QdrantStore(VectorStore):
     """Remote or local Qdrant vector store.
 
@@ -71,18 +86,23 @@ class QdrantStore(VectorStore):
             )
         self._dim[collection] = dim
 
+    def _exists(self, collection: str) -> bool:
+        return bool(self._client.collection_exists(collection_name=collection))
+
     def upsert(self, collection, id, text, embedding, metadata=None) -> str:
         if not id:
             id = str(uuid.uuid4())
         self._ensure_collection(collection, len(embedding))
-        payload = {"text": text, **(metadata or {})}
+        payload = {"text": text, **(metadata or {}), _ID_KEY: id}
         self._client.upsert(
             collection_name=collection,
-            points=[PointStruct(id=id, vector=embedding, payload=payload)],
+            points=[PointStruct(id=_point_id(id), vector=embedding, payload=payload)],
         )
         return id
 
     def query(self, collection, embedding, k=5, filter=None) -> List[Dict]:
+        if not self._exists(collection):
+            return []  # like the other stores: nothing stored there yet
         qdrant_filter = None
         if filter:
             conditions = [
@@ -102,11 +122,14 @@ class QdrantStore(VectorStore):
         for h in hits:
             payload = dict(h.payload or {})
             text = payload.pop("text", "")
-            results.append({"id": str(h.id), "text": text, "metadata": payload, "score": h.score})
+            results.append({"id": str(payload.get(_ID_KEY, h.id)), "text": text, "metadata": payload,
+                            "score": h.score})
         return results
 
     def get(self, collection, id) -> Dict:
-        res = self._client.retrieve(collection_name=collection, ids=[id], with_payload=True)
+        if not self._exists(collection):
+            return {}
+        res = self._client.retrieve(collection_name=collection, ids=[_point_id(id)], with_payload=True)
         if not res:
             return {}
         payload = dict(res[0].payload or {})
@@ -114,9 +137,12 @@ class QdrantStore(VectorStore):
         return {"id": id, "text": text, "metadata": payload}
 
     def delete(self, collection, id) -> bool:
+        """True when the record existed and was deleted (as the other stores report it)."""
         try:
             from qdrant_client.models import PointIdsList
-            self._client.delete(collection_name=collection, points_selector=PointIdsList(points=[id]))
+            if not self.get(collection, id):
+                return False
+            self._client.delete(collection_name=collection, points_selector=PointIdsList(points=[_point_id(id)]))
             return True
         except Exception:
             return False

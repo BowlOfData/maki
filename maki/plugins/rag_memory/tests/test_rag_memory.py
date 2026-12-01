@@ -390,3 +390,42 @@ class TestQdrantInProcess:
         assert rag.delete("docs", a) is True
         assert rag.get("docs", a) == {}
         assert "docs" in rag.list_collections()
+
+    def _rag(self):
+        rag = RagMemory(dsn="memory://", embedder=_fake_embedder)
+        rag._store = self._store()
+        return rag
+
+    def test_any_string_id_works_and_comes_back_as_given(self):
+        # Qdrant only takes UUID or integer point ids; "doc-1" used to fail with "not a valid UUID".
+        rag = self._rag()
+        assert rag.upsert("docs", "hello there", id="doc-1") == "doc-1"
+        assert rag.get("docs", "doc-1")["text"] == "hello there"
+        assert rag.get("docs", "doc-1")["id"] == "doc-1"
+        assert [h["id"] for h in rag.search("docs", "hello there", k=1)] == ["doc-1"]
+        assert rag.upsert("docs", "hello again", id="doc-1") == "doc-1"  # same id, same point: an update
+        assert len(rag.search("docs", "hello", k=10)) == 1
+        assert rag.update("docs", "doc-1", metadata={"v": 2}) is True
+        assert rag.get("docs", "doc-1")["metadata"] == {"v": 2, "_rag_id": "doc-1"}
+        assert rag.delete("docs", "doc-1") is True
+        assert rag.delete("docs", "doc-1") is False  # gone: reported like the other stores
+        assert rag.get("docs", "doc-1") == {}
+
+    def test_a_uuid_id_keeps_its_point_id(self):
+        # Points written by earlier versions (UUID ids only) must still be found under the same id.
+        rag = self._rag()
+        point = "1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+        rag.upsert("docs", "x", id=point)
+        assert [p.id for p in rag._store._client.retrieve("docs", ids=[point])] == [point]
+
+    def test_reindex_with_plain_ids(self):
+        rag = self._rag()
+        assert rag.reindex([{"collection": "c", "text": "a", "id": "a-1"},
+                            {"collection": "c", "text": "b", "id": "b-1"}]) == 2
+        assert rag.get("c", "b-1")["text"] == "b"
+
+    def test_missing_collection_is_empty_not_an_error(self):
+        rag = self._rag()
+        assert rag.search("nope", "anything") == []
+        assert rag.get("nope", "x") == {}
+        assert rag.delete("nope", "x") is False
