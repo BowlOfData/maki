@@ -23,9 +23,10 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..callbacks import fire
-from ..exceptions import MakiValidationError
+from ..exceptions import MakiValidationError, PrivateDataError
 from ..middleware import InterceptorBlocked, InterceptorChain, blocked_tool_message
 from ..objects import Message, ToolCall, clip_text
+from ..privacy import matches, run_tool
 from ..usage import TokenRelay
 from .tool_policy import ToolPolicy
 from .tool_schema import coerce_args, method_description, parameters_schema
@@ -543,6 +544,10 @@ class PluginHandler:
             fire(self._callbacks(), "on_tool_error", self, tc, ValueError(error), 0.0)
             return f"Error: {error}"
 
+        refused = self._enter_private_tool(tc)
+        if refused:
+            return refused
+
         start = time.time()
         fire(self._callbacks(), "on_tool_start", self, tc)
         try:
@@ -555,6 +560,21 @@ class PluginHandler:
             return f"Error: {exc}"
         fire(self._callbacks(), "on_tool_end", self, tc, result, time.time() - start)
         return result
+
+    def _enter_private_tool(self, tc: ToolCall) -> Optional[str]:
+        """Make the agent private before a ``private_tools`` call runs (an error text can hold the data too).
+
+        Returns what the model reads instead when the agent has no local model: the tool is then not run."""
+        if not matches(tc.name, getattr(self, "private_tools", None) or ()):
+            return None
+        try:
+            self.mark_private()  # type: ignore[attr-defined]  # a host with private_tools has it
+        except PrivateDataError as exc:
+            logger.warning("Blocked private tool call %s: %s", tc.name, exc)
+            fire(self._callbacks(), "on_tool_start", self, tc)
+            fire(self._callbacks(), "on_tool_error", self, tc, exc, 0.0)
+            return blocked_tool_message("it returns private data, which this agent cannot keep on a local model")
+        return None
 
     def _callbacks(self) -> list:
         return getattr(self, "callbacks", None) or []
@@ -576,7 +596,8 @@ class PluginHandler:
         attempt = 0
         while True:
             try:
-                return self._clip_tool_result(str(_resolve(method(**clean), getattr(self.maki, 'usage', None))))
+                usage = getattr(self.maki, 'usage', None)
+                return self._clip_tool_result(run_tool(self, lambda: str(_resolve(method(**clean), usage))))
             except policy.retry_on as exc:
                 if attempt >= retries:
                     raise
@@ -653,6 +674,10 @@ class PluginHandler:
         offered = ({spec["name"]: spec.get("parameters") or {} for spec in tool_specs}
                    if self._tool_policy().text_tool_calls else {})
         for _ in range(max((self._tool_policy().max_rounds or _MAX_TOOL_ROUNDS) - done, 0)):
+            if not self.maki.supports_typed_messages:
+                # A private tool left only local models, and none of them has native tool calls.
+                self._last_tool_trace = messages[start:]
+                return self._continue_as_text(task, context, system, messages)
             sent_system, sent = chain.before_model(self, system, messages)  # what the model sees; memory keeps the original
             fire(callbacks, "on_model_start", self, list(sent))
             response = None
@@ -674,6 +699,9 @@ class PluginHandler:
             if save_round is not None:
                 save_round(task, context, messages[len(prior):])
 
+        if not self.maki.supports_typed_messages:
+            self._last_tool_trace = messages[start:]
+            return self._continue_as_text(task, context, system, messages)
         # Max rounds reached: force a text answer. Some models answer a bare "continue" with nothing
         # after a tool exchange, so this one call carries an instruction (it is not stored in the trace).
         sent_system, closing = chain.before_model(self, system, messages + [Message("user", _FINAL_ROUND_NOTE)])
@@ -693,6 +721,27 @@ class PluginHandler:
                 logger.warning("Model wrote %d tool call(s) after the tool-round limit; not run", len(ignored))
         return answer
 
+    def _continue_as_text(self, task: str, context: Optional[Dict], system: str, messages: List[Message]) -> str:
+        """Finish a native tool loop on a backend without native tools: the conversation so far as text, then
+        ``TOOL:`` directives for any further call."""
+        lines = []
+        for m in messages:
+            if m.role == "tool":
+                lines.append(f"Result of {m.name}:\n{m.content}")
+                continue
+            if m.content:
+                lines.append(f"{m.role.capitalize()}: {m.content}")
+            lines.extend(f"Tool called: {c.name}({json.dumps(c.args, default=str)})" for c in m.tool_calls or ())
+        prompt = "\n\n".join(["Continue this task. Do not repeat tool calls that already have a result.", *lines,
+                              self.build_plugin_prompt_section()])
+        fire(self._callbacks(), "on_model_start", self, [prompt])
+        response = None
+        try:
+            response = self._chat(self.maki.chat, prompt, system)
+        finally:
+            fire(self._callbacks(), "on_model_end", self, response, None)
+        return self.handle_plugin_calls(response.content or "", task, context)
+
     def execute_with_native_tools(
         self, task: str, context: Optional[Dict], system: str, resume: Optional[List[Message]] = None
     ) -> str:
@@ -706,7 +755,7 @@ class PluginHandler:
         if getattr(self.maki, "supports_typed_messages", False) is not True:
             raise MakiValidationError(
                 f"{type(self.maki).__name__} sets supports_native_tools but not supports_typed_messages; "
-                "implement to_wire_messages() and _chat_with_tools_full() and set supports_typed_messages = True, "
+                "implement to_wire_messages() and set supports_typed_messages = True, "
                 "or clear supports_native_tools to use TOOL: directives")
         return self._run_typed_tool_loop(task, context, system, self._build_tool_specs(), resume)
 
@@ -759,6 +808,9 @@ class PluginHandler:
             return {"plugin": plugin_name, "method": method_name,
                     "error": f"Method '{method_name}' not found on plugin '{plugin_name}'"}
         tc = ToolCall(id="", name=f"{plugin_name}__{method_name}", args=args)
+        refused = self._enter_private_tool(tc)
+        if refused:
+            return {"plugin": plugin_name, "method": method_name, "error": refused}
         start = time.time()
         fire(self._callbacks(), "on_tool_start", self, tc)
         try:

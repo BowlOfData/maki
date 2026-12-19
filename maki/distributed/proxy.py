@@ -42,6 +42,7 @@ from ..agents.loop import Decision, Requirement
 from ..aio import aiterate, run_in_thread
 from ..connector import Connector
 from ..exceptions import MakiAPIError, MakiNetworkError, MakiTimeoutError, error_for_status
+from ..privacy import refuse_remote
 from .circuit_breaker import CircuitBreaker, CircuitState
 from .loop_jobs import LOOP_ID_PATTERN
 from .task_jobs import APPROVAL_ID_PATTERN, TASK_ID_PATTERN
@@ -165,6 +166,7 @@ class AgentProxy:
         return self._http.get(self._url(path), headers=self._headers(trace_id))
 
     def _post(self, path: str, payload: dict, trace_id: Optional[str] = None, parent_span: Optional[str] = None):
+        refuse_remote(self.name)
         return self._http.post(
             self._url(path), json=payload, headers=self._headers(trace_id, parent_span)
         )
@@ -373,6 +375,7 @@ class AgentProxy:
         payload: dict = {"task": task, "use_plugins": use_plugins}
         if context:
             payload["context"] = context
+        refuse_remote(self.name)
         headers = self._headers(trace_id, parent_span)
 
         try:

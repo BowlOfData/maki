@@ -32,6 +32,7 @@ from .session import ChatSession
 from .context import (DEFAULT_NUM_CTX_CAP, ContextAware, ContextInfo, choose_num_ctx, estimate_tokens,
                       messages_chars)
 from .exceptions import MakiNetworkError
+from .privacy import is_local_url
 
 # ---------------------------------------------------------------------------
 # Logging
@@ -107,6 +108,10 @@ class MakiLLama(ContextAware, LLMBackend):
     # ------------------------------------------------------------------
     # Connection helpers
     # ------------------------------------------------------------------
+
+    def _runs_locally(self) -> bool:
+        # Ollama's cloud models ("gpt-oss:120b-cloud") are called through the local daemon but run elsewhere.
+        return is_local_url(self.base_url) and not self.model.lower().endswith((":cloud", "-cloud"))
 
     def close(self) -> None:
         """Close the underlying HTTP session and release connections."""

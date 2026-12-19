@@ -11,12 +11,18 @@ backend: ollama             # ollama | openai | anthropic | openrouter | llamacp
                             # (default: ollama)
 model: llama3.2             # optional; falls back to each backend's default. Without a `backend:`
                             # key, "openai:gpt-4o" selects both the provider and the model
-base_url: http://127.0.0.1:8080/v1  # optional; llamacpp / vllm only
+base_url: http://127.0.0.1:8080/v1  # optional; ollama / llamacpp / vllm
 temperature: 0.7            # optional, default 0.7
 think: false                # optional, ollama only: false turns model thinking off (a thinking
                             # model can leak its reasoning into the reply, which pollutes loop artifacts)
 stateful: false             # optional, default false
 use_streaming: false        # optional, default false
+local: true                 # optional; vouch that this backend keeps prompts on your own machines (needed for a
+                            # server reached by host name), or false for a local proxy to a hosted model.
+                            # Also valid in fallback: mappings and judge:
+private: false              # optional; true: local models only, hosted fallback entries are never used
+private_tools:              # optional; calling one of these tools makes the agent private from then on
+  - file_reader__*
 trace: runs.jsonl            # optional; record every task, model round and tool call (maki trace show runs.jsonl)
 middleware:                  # optional; built-in interceptors, fail closed (redact, deny_tools, max_arg_chars)
   - redact
@@ -89,14 +95,16 @@ from ..agents.agent import Agent
 from ..agents.tool_policy import ToolPolicy
 from ..backend import LLMBackend
 from ..backend_factory import BACKENDS
+from ..exceptions import PrivateDataError
 from ..middleware import build_interceptors
 from ..objects import GenerationConfig, MemoryPolicy
 from ..plugins import PLUGIN_REGISTRY
+from ..privacy import share
 from .loop_jobs import LoopCaps
 
 
 _BACKENDS = BACKENDS
-_BASE_URL_BACKENDS = ("llamacpp", "vllm")
+_BASE_URL_BACKENDS = ("ollama", "llamacpp", "vllm")
 
 
 def _ollama_kwargs(cfg: dict, judge: bool) -> dict:
@@ -149,7 +157,12 @@ def _build_backend(cfg: dict, judge: bool = False) -> LLMBackend:
         kwargs["base_url"] = cfg["base_url"]
     if backend_name == "ollama":
         kwargs.update(_ollama_kwargs(cfg, judge))
-    return backend_class(**kwargs)
+    backend = backend_class(**kwargs)
+    if "local" in cfg:
+        if not isinstance(cfg["local"], bool):
+            raise ValueError("'local' must be true or false")
+        backend.is_local = cfg["local"]
+    return backend
 
 
 def _read_config(path: str) -> dict:
@@ -229,6 +242,8 @@ def _agent_from_cfg(cfg: dict) -> Agent:
         skills=_skills_from_cfg(cfg.get("skills")),
         trace=_trace_from_cfg(cfg.get("trace")),
         middleware=middleware,
+        private=cfg.get("private", False),
+        private_tools=cfg.get("private_tools"),
     )
 
     for plugin_name in plugin_names:
@@ -280,7 +295,7 @@ def load_agent_from_config(path: str) -> Agent:
     return _agent_from_cfg(_read_config(path))
 
 
-_JUDGE_KEYS = {"backend", "model", "base_url", "temperature", "instructions"}  # think/json are forced
+_JUDGE_KEYS = {"backend", "model", "base_url", "temperature", "instructions", "local"}  # think/json are forced
 _LOOP_KEYS = {"max_iterations", "max_seconds", "max_tokens", "loop_dir_base", "retention_days", "require_approval"}
 
 
@@ -338,5 +353,10 @@ def load_server_config(path: str) -> ServerConfig:
     cfg = _read_config(path)
     agent = _agent_from_cfg(cfg)
     judge = _judge_from_cfg(cfg["name"], cfg["judge"]) if cfg.get("judge") is not None else None
+    if judge is not None:
+        try:
+            share(agent, judge)  # at startup rather than when the first loop is posted
+        except PrivateDataError as exc:
+            raise ValueError(f"'private: true' needs a local judge: {exc}") from exc
     caps = _caps_from_cfg(cfg["loop"]) if cfg.get("loop") is not None else LoopCaps()
     return ServerConfig(agent=agent, judge=judge, loop_caps=caps)

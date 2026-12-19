@@ -204,11 +204,11 @@ class WorkflowState:
                            execution_time: float = 0.0, resources_used: Optional[Dict] = None,
                            data: Optional[Dict[str, Any]] = None,
                            reason: Optional[str] = None,
-                           verification: Optional[Dict[str, Any]] = None):
+                           verification: Optional[Dict[str, Any]] = None, private: bool = False):
         """Update task status and metrics, including optional structured data payload.
 
         ``verification`` (verdict, evidence, revisions, history) is stored only for tasks
-        that have a verifier.
+        that have a verifier. ``private`` marks a result that must stay off hosted models.
         """
         entry = {
             'status': status,
@@ -221,6 +221,8 @@ class WorkflowState:
         }
         if verification is not None:
             entry['verification'] = verification
+        if private:
+            entry['private'] = True
         self.tasks[task_name] = entry
 
     def get_workflow_progress(self) -> Dict:

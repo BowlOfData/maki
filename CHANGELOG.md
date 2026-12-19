@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-19
+
+Private data stays off hosted models, and async calls through a fallback chain keep their history and system prompt.
+
+### Added
+
+- Private data stays off hosted models (`maki.privacy`). `Agent(private=True)` uses local models only;
+  `Agent(private_tools=["file_reader__*"])` switches to local models for good when such a tool is called, and
+  blocks the tool when there is no local model. It covers failover in a `FallbackBackend`, streaming, reasoning,
+  summaries, saved state and resume, and results passed on by workflows, synthesis, verifiers, loops and
+  agents used as tools. Violations raise `PrivateDataError` and nothing is sent. Off by default; what it does
+  not cover is listed in `docs/user/privacy.md`
+- `LLMBackend.is_local`: whether prompts stay on this machine or a private network. Settable, to vouch for a
+  server reached by host name; a backend maki cannot judge counts as hosted
+- `maki serve` YAML: `private`, `private_tools` and `local` (also in `fallback:` mappings and `judge:`)
+
+### Changed
+
+- **`maki serve` now honours `base_url` for Ollama**, also in `fallback:` and `judge:`. It was ignored, although
+  the documented example uses it. A config that already sets one starts using that server: check it before
+  upgrading. Without `base_url` nothing changes (`MAKI_OLLAMA_BASE_URL`, or the local Ollama)
+
+### Fixed
+
+- `FallbackBackend.async_chat` dropped `history`, `config` and `system` (only the prompt and images reached the
+  backend), so async callers lost the conversation, the system prompt and their generation settings. Present
+  since 0.6.0
+- The "does not support native tool calling" error, the callback docs and a `FallbackBackend` comment still
+  described the untyped tool loop removed in 0.9.0
+
 ## [0.9.0] - 2026-12-19
 
 ### Removed

@@ -42,6 +42,7 @@ from ..agents.loop import (
     GATE_TASK, Decision, LoopEvent, LoopResult, LoopSpec, Requirement, resume_loop, run_loop,
 )
 from ..agents.loop_scratchpad import LoopBusyError, LoopLock, LoopStore, default_loop_dir, safe_id
+from ..exceptions import PrivateDataError
 
 logger = logging.getLogger(__name__)
 
@@ -433,7 +434,7 @@ class LoopJobs:
                 result = resume_loop(self.agent, self.judge, spec, on_iteration=hook, approvals=approvals)
             else:
                 result = run_loop(self.agent, self.judge, spec, on_iteration=hook, approvals=approvals)
-        except (ValueError, LoopBusyError) as e:
+        except (ValueError, LoopBusyError, PrivateDataError) as e:
             self._fail(job, str(e))
             return
         except Exception:  # noqa: BLE001 - details stay in the server log

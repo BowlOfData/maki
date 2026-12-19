@@ -54,6 +54,26 @@ class LLMBackend(ABC):
     # objects that this backend converts to and from its own API format.
     supports_typed_messages: bool = False
 
+    @property
+    def is_local(self) -> bool:
+        """True when prompts stay on this machine or a private network; private agents use only such backends.
+
+        Unknown means False. Set ``backend.is_local = True`` to vouch for a server maki cannot recognise (one
+        reached by host name), or ``False`` for a local address that forwards to a hosted model.
+        """
+        override = self.__dict__.get("_is_local_override")
+        return override if override is not None else self._runs_locally()
+
+    @is_local.setter
+    def is_local(self, value: bool) -> None:
+        if not isinstance(value, bool):
+            raise TypeError("is_local must be True or False")
+        self.__dict__["_is_local_override"] = value
+
+    def _runs_locally(self) -> bool:
+        """What this backend can tell about itself; a subclass that runs or reaches a local model overrides it."""
+        return False
+
     @abstractmethod
     def request(self, prompt: str) -> LLMResponse:
         """Send *prompt* to the model and return a fully resolved response."""
@@ -124,8 +144,8 @@ class LLMBackend(ABC):
         """
         raise NotImplementedError(
             f"Backend '{type(self).__name__}' does not support native tool calling. "
-            "Set supports_native_tools = True and override to_tool_schemas(), "
-            "chat_with_tools(), and append_tool_results()."
+            "Set supports_native_tools = True and supports_typed_messages = True, and override "
+            "to_tool_schemas(), chat_with_tools(), append_tool_results() and to_wire_messages()."
         )
 
     def chat_with_tools(

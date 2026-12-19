@@ -194,7 +194,7 @@ backend: llamacpp
 # model: ggml-org/gemma-4-e4b-it-GGUF:Q4_0
 
 # Where llama.cpp listens. Default http://127.0.0.1:8080/v1, so omit it when it runs on this host.
-# base_url is honoured for llamacpp and vllm only. For Ollama set MAKI_OLLAMA_BASE_URL
+# base_url is honoured for ollama, llamacpp and vllm. For Ollama you can set MAKI_OLLAMA_BASE_URL
 # in the environment instead (Step 5). Hosted backends ignore it.
 # base_url: http://10.0.0.5:8080/v1
 
