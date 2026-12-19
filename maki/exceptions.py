@@ -18,6 +18,10 @@ class MakiValidationError(MakiError):
     pass
 
 
+class PrivateDataError(MakiError):
+    """Private data was about to reach a model that is not local; the call was not made. See ``maki.privacy``."""
+
+
 class MakiNetworkError(MakiError):
     """Exception raised for network-related errors"""
     pass

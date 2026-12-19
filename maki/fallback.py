@@ -25,6 +25,7 @@ neutral transcript, where the backend that produced it continues it natively and
 the earlier tool calls and results folded into the last user message as text.
 """
 
+import copy
 import json
 import logging
 import threading
@@ -32,9 +33,11 @@ import time
 from typing import Any, Callable, Generator, List, Optional, Sequence, Tuple, Union
 
 from .backend import LLMBackend
-from .exceptions import MakiAPIError, MakiNetworkError, MakiTimeoutError
+from .exceptions import MakiAPIError, MakiNetworkError, MakiTimeoutError, PrivateDataError
 from .objects import GenerationConfig, LLMResponse, Message, ToolCall
+from .privacy import describe, is_local
 from .session import ChatSession
+from .usage import Usage, _CountedMethod
 
 logger = logging.getLogger(__name__)
 
@@ -157,13 +160,50 @@ class FallbackBackend(LLMBackend):
         return self.backends[0].temperature
 
     @property
+    def is_local(self) -> bool:  # type: ignore[override]
+        """True when every backend of the chain is local: a hosted one could be tried at any time."""
+        return all(is_local(b) for b in self.backends)
+
+    @is_local.setter
+    def is_local(self, value: bool) -> None:
+        raise TypeError("set is_local on the backends of the chain, not on the chain")
+
+    def copy_chain(self) -> "FallbackBackend":
+        """A separate chain (nested chains copied too) over the same backends, with its own order state."""
+        chain = copy.copy(self)  # keeps the class and settings of a subclass
+        chain.backends = [b.copy_chain() if isinstance(b, FallbackBackend) else b for b in self.backends]
+        chain.last_used = None
+        for name, value in list(chain.__dict__.items()):
+            if isinstance(value, (Usage, _CountedMethod)):  # token counting is bound to the original
+                del chain.__dict__[name]
+        return chain
+
+    def has_local(self) -> bool:
+        return any(b.has_local() if isinstance(b, FallbackBackend) else is_local(b) for b in self.backends)
+
+    def keep_local(self) -> None:
+        """Drop every hosted backend from this chain, for good."""
+        if not self.has_local():
+            raise PrivateDataError("private data needs a local model, and this fallback chain has none: "
+                                   + ", ".join(describe(b) for b in self.backends))
+        kept: List[LLMBackend] = []
+        for backend in self.backends:
+            if isinstance(backend, FallbackBackend):
+                if backend.has_local():
+                    backend.keep_local()
+                    kept.append(backend)
+            elif is_local(backend):
+                kept.append(backend)
+        self.backends = kept
+
+    @property
     def supports_native_tools(self) -> bool:  # type: ignore[override]
         return any(b.supports_native_tools for b in self.backends)
 
     @property
     def supports_typed_messages(self) -> bool:  # type: ignore[override]
-        # The typed tool loop runs only when every backend that can serve it speaks typed messages;
-        # otherwise the agent keeps the transcript path below, which still switches backends.
+        # True only when every backend that can serve a tool loop speaks typed messages; an agent
+        # refuses to run tools on a chain where one does not (MakiValidationError).
         native = [b for b in self.backends if b.supports_native_tools]
         return bool(native) and all(b.supports_typed_messages for b in native)
 
@@ -275,8 +315,9 @@ class FallbackBackend(LLMBackend):
         last: Optional[BaseException] = None
         for index, backend in enumerate(ordered):
             try:
-                result = await backend.async_chat(prompt,  # type: ignore[attr-defined]  # filtered to async-capable backends above history=history, config=config, system=system,
-                                                  images=images)
+                # `capable` holds only backends that have async_chat.
+                result = await backend.async_chat(  # type: ignore[attr-defined]
+                    prompt, history=history, config=config, system=system, images=images)
             except Exception as exc:
                 if not self._on(exc):
                     raise

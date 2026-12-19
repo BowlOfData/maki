@@ -12,13 +12,14 @@ import json
 import logging
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Union
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..aio import run_in_thread
 from ..backend import LLMBackend
 from ..callbacks import AgentCallback
 from ..objects import MemoryPolicy
+from ..privacy import in_private_tool, is_private, local_only, receive_private, share
 from ..trace import shared_trace
 from .agent import Agent
 from .tool_policy import ToolPolicy
@@ -69,7 +70,8 @@ class AgentManager:
                   memory: Optional[Union[MemoryPolicy, dict]] = None,
                   tool_policy: Optional[Union[ToolPolicy, dict]] = None,
                   callbacks: Optional[List[AgentCallback]] = None, trace: Any = None,
-                  middleware: Any = None) -> Agent:
+                  middleware: Any = None, private: bool = False,
+                  private_tools: Optional[List[str]] = None) -> Agent:
         """
         Add a new agent to the manager.
 
@@ -82,8 +84,8 @@ class AgentManager:
             use_streaming: If True, execute_task uses streaming internally so the timeout
                            applies per-chunk rather than to the full response. Useful for
                            agents with large prompts or long expected outputs.
-            stateful, allow_dangerous_tools, memory, tool_policy, callbacks, trace, middleware: Passed to
-                ``Agent`` unchanged (see its documentation).
+            stateful, allow_dangerous_tools, memory, tool_policy, callbacks, trace, middleware, private,
+                private_tools: Passed to ``Agent`` unchanged (see its documentation).
 
         Returns:
             The created Agent instance
@@ -104,7 +106,8 @@ class AgentManager:
 
         agent = Agent(name, maki_to_use, role, instructions, stateful=stateful, use_streaming=use_streaming,
                       allow_dangerous_tools=allow_dangerous_tools, memory=memory, tool_policy=tool_policy,
-                      callbacks=callbacks, trace=trace, middleware=middleware)
+                      callbacks=callbacks, trace=trace, middleware=middleware,
+                      private=private, private_tools=private_tools)
         self.agents[name] = agent
         logger.info(f"Added agent '{name}' with role '{role}'")
         return agent
@@ -268,7 +271,8 @@ class AgentManager:
                 f"properly attributes each result to its original task and agent."
             )
             try:
-                results['final_synthesis'] = self.maki.chat(synthesis_prompt).content
+                backend = self._synthesis_backend(m['agent'] for m in task_metadata.values())
+                results['final_synthesis'] = backend.chat(synthesis_prompt).content
             except Exception as e:
                 logger.error(f"Failed to create synthesis: {str(e)}", exc_info=True)
                 results['final_synthesis'] = None
@@ -353,7 +357,7 @@ class AgentManager:
         )
 
         try:
-            return self.maki.chat(synthesis_prompt).content
+            return self._synthesis_backend(agent_results).chat(synthesis_prompt).content
         except Exception as e:
             logger.error(f"Failed to create final synthesis: {str(e)}", exc_info=True)
             raise RuntimeError(
@@ -421,6 +425,12 @@ class AgentManager:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def _synthesis_backend(self, agent_names: Iterable[str]) -> Any:
+        """The manager's backend, without its hosted members when one of the agents holds private data."""
+        if in_private_tool() or any(is_private(self.get_agent(name)) for name in agent_names):
+            return local_only(self.maki)
+        return self.maki
 
     def _run_workflow_dicts(self, workflow: List[Dict]) -> Dict[str, Any]:
         """Execute a list-of-dicts workflow (original behaviour)."""
@@ -567,6 +577,8 @@ class AgentManager:
                 "result": task_data.get("result"),
                 "data": task_data.get("data"),
             }
+            if task_data.get("private"):
+                results[task_name]["private"] = True
         if results:
             logger.info(
                 "Resuming workflow '%s': %d task(s) already completed, skipping.",
@@ -700,7 +712,7 @@ class AgentManager:
         wt.result = result.artifact
         wt.status = TaskStatus.COMPLETED
         state.update_task_status(wt.name, TaskStatus.COMPLETED, wt.result, wt.execution_time, data=wt.data,
-                                 verification=summary)
+                                 verification=summary, private=is_private(agent))
         return wt.name, {"agent": wt.agent, "task": wt.task, "result": wt.result, "data": wt.data}
 
     def _execute_workflow_task(self, wt: WorkflowTask, results: Dict,
@@ -738,7 +750,11 @@ class AgentManager:
         wt.status = TaskStatus.IN_PROGRESS
         start = time.time()
         wt.timestamp = start
-        return self._run_task(wt, agent, context, state, start)
+        private_input = any(results.get(dep, {}).get("private") for dep in wt.dependencies)
+        name, value = self._run_task(wt, agent, context, state, start, private_input)
+        if value is not None and is_private(agent):  # the state has it too, for a resumed workflow
+            value["private"] = True
+        return name, value
 
     @staticmethod
     def _held_back(wt: WorkflowTask, results: Dict, state: WorkflowState):
@@ -837,7 +853,8 @@ class AgentManager:
             }
         return None
 
-    def _run_task(self, wt: WorkflowTask, agent: Any, context: dict, state: WorkflowState, start: float):
+    def _run_task(self, wt: WorkflowTask, agent: Any, context: dict, state: WorkflowState, start: float,
+                  private_input: bool = False):
         """Run the task (a loop, or one or more verified attempts) and record the outcome."""
         spec = wt.verify
         max_runs = spec.max_revisions + 1 if spec is not None else 1
@@ -857,6 +874,8 @@ class AgentManager:
             }
 
         try:
+            if private_input:
+                receive_private(agent)
             if wt.loop is not None:
                 return self._run_loop_task(wt, agent, context, state, start)
             for revision in range(max_runs):
@@ -880,7 +899,7 @@ class AgentManager:
             state.update_task_status(
                 wt.name, TaskStatus.COMPLETED, result, wt.execution_time,
                 data=wt.data,
-                verification=_verification_summary(Verdict.ACCEPT.value),
+                verification=_verification_summary(Verdict.ACCEPT.value), private=is_private(agent),
             )
             return wt.name, {
                 'agent': wt.agent,
@@ -951,8 +970,14 @@ class AgentManager:
             "name": wt.name, "agent": wt.agent, "task": wt.task, "result": result,
             "data": data, "context": dict(context), "revision": revision, "manager": self,
         }
+        maker, checker = self.get_agent(wt.agent), self.get_agent(getattr(spec.verify, "agent_name", None) or "")
         try:
-            return normalize_verify_result(spec.verify(ctx))
+            if checker is not None:
+                share(maker, checker)
+            verdict = normalize_verify_result(spec.verify(ctx))
+            if checker is not None and verdict.verdict is Verdict.REVISE:
+                share(maker, checker)  # its feedback goes back to the maker
+            return verdict
         except Exception as e:
             logger.error(f"Verifier for task '{wt.name}' raised: {e}", exc_info=True)
             return VerifyResult(Verdict.BLOCK, evidence=f"verifier raised {type(e).__name__}: {e}")

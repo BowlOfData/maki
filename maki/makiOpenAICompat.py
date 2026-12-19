@@ -27,6 +27,7 @@ from .connector import Connector
 from .context import ContextAware, ContextInfo, estimate_tokens, messages_chars
 from .exceptions import MakiAPIError, MakiNetworkError, MakiTimeoutError, error_for_status, retry_after_of
 from .objects import GenerationConfig, LLMResponse, Message, RateLimiter
+from .privacy import is_local_url
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +88,9 @@ class OpenAICompatServer(ContextAware, makiOpenAI.MakiOpenAI):
         self._client = makiOpenAI._openai_sdk.OpenAI(**client_kwargs)
         self._async_client = makiOpenAI._openai_sdk.AsyncOpenAI(**client_kwargs)
         log.info("%s · model=%s · base_url=%s", type(self).__name__, model, self.base_url)
+
+    def _runs_locally(self) -> bool:
+        return is_local_url(self.base_url)
 
     # ------------------------------------------------------------------
     # MakiOpenAI hooks

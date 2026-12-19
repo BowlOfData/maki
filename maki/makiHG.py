@@ -23,6 +23,9 @@ class HFBackend(LLMBackend):
         microsoft/Phi-3-mini-4k-instruct
     """
 
+    def _runs_locally(self) -> bool:
+        return True  # the model runs in this process
+
     def __init__(
         self,
         model_id: str,

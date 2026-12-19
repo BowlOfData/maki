@@ -23,11 +23,11 @@ class AgentCallback:
 
     def on_model_start(self, agent: Any, messages: list) -> None:
         """A model round is about to run. *messages* is a copy of the conversation: typed ``Message``
-        objects on backends with ``supports_typed_messages``, the provider's own dicts otherwise."""
+        objects in a native tool loop; for a plain task, the prior turns followed by the prompt text."""
 
     def on_model_end(self, agent: Any, response: Any, tool_calls: Any) -> None:
         """A model round finished. *tool_calls* lists the tools it asked for (None when it answered).
-        *response* carries the token counts; the provider-dict path passes None on a tool round."""
+        *response* carries the token counts; it is None when the model call failed or was streamed."""
 
     def on_tool_start(self, agent: Any, call: Any) -> None: ...
 

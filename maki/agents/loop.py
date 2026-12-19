@@ -41,6 +41,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Callable, ClassVar, Dict, List, Optional, Sequence, Tuple, Union, cast
 
+from ..privacy import is_private, receive_private, share
 from .approvals import ApprovalDecision, ApprovalStore
 from .loop_judge import CheckResult, _last_json_object, judge_requirements, run_command_check
 from .loop_scratchpad import LoopLock, LoopStore, ReloadReport, Scratchpad, default_loop_dir, safe_id
@@ -442,6 +443,7 @@ def _validate_start(agent: Any, judge: Any, spec: LoopSpec) -> None:
         raise ValueError("context='shared' needs Agent(stateful=True); use context='fresh' for a stateless agent")
     if getattr(judge, "stateful", False):
         raise ValueError("the loop judge must not be stateful")
+    share(agent, judge)  # they read each other's text; raises when one is private and the other cannot be
     if spec.use_plugins and not getattr(agent, "allow_dangerous_tools", False):
         for name, plugin in (getattr(agent, "plugins", None) or {}).items():
             if getattr(plugin, "DANGEROUS_METHODS", None):
@@ -583,11 +585,15 @@ class _LoopRun:
             "use_plugins": self.spec.use_plugins,
             "history": list(self.history),
             "gate": gate,
+            "private": is_private(self.agent) or is_private(self.judge),
             "detail": self.result.detail,
             "error": self.result.error,
         })
 
     def restore(self, state: Dict[str, Any]) -> None:
+        if state.get("private") is True:  # the saved artifact and feedback are private
+            receive_private(self.agent)
+            receive_private(self.judge)
         try:
             self.iteration_done = int(state["iteration"])
             self.tracker.previous = int(state["stall"]["previous"])
@@ -695,7 +701,9 @@ class _LoopRun:
         self.artifact = current
         judge_before = _tokens_of(self.judge)
         try:
+            share(self.agent, self.judge)  # the agent may have become private in this iteration
             results, judge_error, blocked = _check_requirements(self.judge, spec, judged, current, self.cwd)
+            share(self.agent, self.judge)
         except Exception as e:  # noqa: BLE001 - stop cleanly (resumable) instead of leaving "running" behind
             self._spend(spent + _tokens_of(self.judge) - judge_before)
             return self.finish(StopReason.ERROR, error=f"checking failed: {type(e).__name__}: {e}")

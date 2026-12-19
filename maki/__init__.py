@@ -22,7 +22,8 @@ __all__ = ["LLMBackend", "Connector", "Utils", "Agent", "AgentManager", "MakiLLa
            "GenerationConfig", "Message", "ConversationMemory", "MemoryPolicy", "RateLimiter", "BackendType",
            "ToolCall", "AgentCallback", "LoggingCallback", "ToolPolicy", "init_backend", "FallbackBackend", "EvalCase", "EvalSuite", "run_eval", "SkillRegistry", "config", "__version__",
            "TraceCallback", "CheckpointStore", "Interceptor", "Block", "Redact", "DenyTools", "MaxArgChars",
-           "InterceptorBlocked", "InterceptorError", "ToolApproval", "ask_on_console"]
+           "InterceptorBlocked", "InterceptorError", "ToolApproval", "ask_on_console",
+           "PrivateDataError"]
 
 _LAZY_EXPORTS = {
     "LLMBackend":     (".backend",       "LLMBackend"),
@@ -55,6 +56,7 @@ _LAZY_EXPORTS = {
     "CheckpointStore": (".checkpoint",   "CheckpointStore"),
     "ToolApproval": (".tool_approval", "ToolApproval"),
     "ask_on_console": (".tool_approval", "ask_on_console"),
+    "PrivateDataError": (".exceptions", "PrivateDataError"),
     "Interceptor": (".middleware", "Interceptor"),
     "Block": (".middleware", "Block"),
     "Redact": (".middleware", "Redact"),

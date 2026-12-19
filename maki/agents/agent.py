@@ -14,13 +14,16 @@ import os
 import threading
 import time
 import uuid
+import weakref
 
 from ..aio import aiterate, async_gate, run_in_thread
 from ..backend import LLMBackend
 from ..callbacks import AgentCallback, fire
-from ..exceptions import MakiError, MakiNetworkError, MakiTimeoutError, MakiAPIError
+from ..exceptions import MakiError, MakiNetworkError, MakiTimeoutError, MakiAPIError, PrivateDataError
+from ..fallback import FallbackBackend
 from ..middleware import Interceptor, InterceptorError
 from ..objects import ConversationMemory, MemoryPolicy, Message, ToolCall, clip_text
+from ..privacy import agent_in_use, describe, is_local, local_only, replace_references, tool_patterns
 from ..skills import coerce_registry
 from ..usage import Usage, attach_usage
 from .plugin_handler import PluginHandler
@@ -56,7 +59,9 @@ class Agent(PluginHandler, ReasoningEngine):
                  skills: Any = None,
                  trace: Any = None,
                  checkpoint: Any = None,
-                 middleware: Any = None):
+                 middleware: Any = None,
+                 private: bool = False,
+                 private_tools: Optional[List[str]] = None):
         """
         Initialize an agent.
 
@@ -87,6 +92,10 @@ class Agent(PluginHandler, ReasoningEngine):
                 to run until you call :meth:`resume` or :meth:`discard_checkpoint`. See :mod:`maki.checkpoint`.
             middleware: :class:`~maki.middleware.Interceptor` objects (a list) that see every model call and tool
                 call and may change or block it; they fail closed, unlike callbacks. See :mod:`maki.middleware`.
+            private: If True, this agent only ever uses local models: hosted members of a ``FallbackBackend``
+                are dropped, and a hosted backend raises ``PrivateDataError``. See :mod:`maki.privacy`.
+            private_tools: ``plugin__method`` patterns (``["file_reader__*"]``) of tools that return private
+                data. Calling one makes the agent private from then on; without a local model the call is blocked.
             skills: Agent Skills the model can load on demand: ``True`` (user skills), a folder or list of
                 folders, a :class:`~maki.skills.SkillRegistry`, or an options dict (see :mod:`maki.skills`).
                 Adds the ``skills`` plugin (``skills.load``, ``skills.read``) and, for tasks run with
@@ -108,9 +117,25 @@ class Agent(PluginHandler, ReasoningEngine):
         if not isinstance(maki_instance, LLMBackend) and not hasattr(maki_instance, 'request'):
             raise TypeError("maki_instance must implement the LLMBackend interface")
 
+        if not isinstance(private, bool):
+            raise ValueError("private must be True or False")
         self.agent_id = str(uuid.uuid4())
         self.name = name.strip()
+        self._private = False
+        self._privacy_lock = threading.Lock()
+        # Replaced backends a plugin may still hold. Weak, so swapping models does not keep the old ones alive.
+        self._former_backends: "weakref.WeakSet[Any]" = weakref.WeakSet()
+        self.private_tools: List[str] = tool_patterns(private_tools)
+        # An agent that may become private needs a chain of its own: dropping the hosted members must reach the
+        # plugins that hold the chain, and must not change it for other agents.
+        self._own_chain = private or bool(self.private_tools)
         self.maki = maki_instance
+        if private:
+            self.mark_private()
+        elif self.private_tools and not is_local(self.maki) and not (
+                isinstance(self.maki, FallbackBackend) and self.maki.has_local()):
+            logger.warning("Agent '%s' has private_tools but no local model: those tools will be blocked", self.name)
+        maki_instance = self.maki
         attach_usage(maki_instance)  # count tokens from the first call on
         self.role = role
         self.instructions = instructions
@@ -190,6 +215,68 @@ class Agent(PluginHandler, ReasoningEngine):
 
     def __repr__(self):
         return f"Agent(name='{self.name}', role='{self.role}')"
+
+    # ------------------------------------------------------------------
+    # Privacy: see maki.privacy
+    # ------------------------------------------------------------------
+
+    @property
+    def maki(self) -> Any:  # type: ignore[override]
+        """The agent's backend. Every model call goes through here, so a private agent is checked each time."""
+        try:
+            backend = self.__dict__["_backend"]
+        except KeyError:
+            raise AttributeError("maki") from None
+        agent_in_use(self)
+        if self.__dict__.get("_private") and not is_local(backend):
+            raise PrivateDataError(f"agent '{self.name}' holds private data, and {describe(backend)} "
+                                   "is not a local model")
+        return backend
+
+    @maki.setter
+    def maki(self, backend: Any) -> None:
+        if self.__dict__.get("_own_chain") and isinstance(backend, FallbackBackend):
+            backend = backend.copy_chain()
+        if self.__dict__.get("_private"):
+            backend = local_only(backend)
+        former = self.__dict__.get("_backend")
+        if former is not None and former is not backend:
+            self._former_backends.add(former)
+        self.__dict__["_backend"] = backend
+
+    @property
+    def private(self) -> bool:
+        """True once this agent may hold private data; it then uses local models only, for good."""
+        return self._private
+
+    def mark_private(self) -> None:
+        """Declare that this agent holds private data: from now on it uses local models only.
+
+        There is no way back, because the conversation, memory and history may hold the data; use a new agent.
+
+        Raises:
+            PrivateDataError: When the agent has no local model. It is then unchanged and must not get the data.
+        """
+        with self._privacy_lock:
+            if self._private:
+                return
+            backend = self.__dict__["_backend"]
+            if not is_local(backend):
+                if not isinstance(backend, FallbackBackend):
+                    local_only(backend)  # raises
+                if not self._own_chain:
+                    raise PrivateDataError(
+                        f"agent '{self.name}' may use a hosted model; create it with private=True (or private_tools=) "
+                        "so it can be given private data")
+                if not backend.has_local():
+                    backend.keep_local()  # raises
+            hosted = [b for b in self._former_backends if not is_local(b)]
+            for plugin in list((getattr(self, "plugins", None) or {}).values()):
+                replace_references(plugin, hosted, backend)
+            if not is_local(backend):
+                backend.keep_local()  # last: a refusal above leaves the agent as it was
+            self._private = True
+            logger.info("Agent '%s' now holds private data; it uses local models only", self.name)
 
     def _history_token_budget(self) -> int:
         policy = self.memory_policy
@@ -789,6 +876,8 @@ class Agent(PluginHandler, ReasoningEngine):
             'memory_policy': self.memory_policy.to_dict() if self.memory_policy else None,
             'tool_policy': self.tool_policy.to_dict() if self.tool_policy else None,
             'pinned': dict(self._pinned),
+            'private': self._private,
+            'private_tools': list(self.private_tools),
             'conversation_dropped': self._conversation_memory.dropped_pairs,
             'conversation_summary': self._conversation_memory.summary,
             'conversation_summarized': self._conversation_memory.summarized_pairs,
@@ -800,6 +889,8 @@ class Agent(PluginHandler, ReasoningEngine):
 
         Name, role, instructions and policies stay as configured. With ``keep_limits`` the history size and
         token budget of this agent are kept too, instead of the saved ones (what ``resume()`` wants)."""
+        if data.get('private') is True:
+            self.mark_private()  # first: private state must not be loaded into an agent on a hosted model
         self.agent_id = data.get('agent_id', self.agent_id)
         self.memory = dict(data.get('memory', {}))
         self._pinned = dict(data.get('pinned', {}))
@@ -852,6 +943,8 @@ class Agent(PluginHandler, ReasoningEngine):
             use_streaming=data.get('use_streaming', False),
             memory=data.get('memory_policy'),
             tool_policy=data.get('tool_policy'),
+            private=data.get('private') is True,
+            private_tools=data.get('private_tools'),
         )
         agent._load_state(data)
         return agent

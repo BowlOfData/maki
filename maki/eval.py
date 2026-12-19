@@ -37,6 +37,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from .agents.agent import Agent
 from .agents.loop_judge import build_judge_prompt
 from .backend import LLMBackend
+from .privacy import share
 from .trace import trace_context
 
 CheckResult = Union[bool, Tuple[bool, str]]
@@ -301,6 +302,7 @@ def _score(case: EvalCase, answer: str, agent: Agent, judge: Optional[Agent]) ->
             failed.append(detail or "check failed")
     if case.criteria:
         assert judge is not None  # _validate() requires a judge for criteria cases
+        share(agent, judge)
         verdict = _judge(judge, case.task, case.criteria, answer)
         if verdict is None:
             return False, "", "the judge gave no usable verdict"

@@ -47,5 +47,6 @@ pip install maki-framework
 | See what an agent did, step by step | [Run traces](trace.md) |
 | Pick a killed run back up | [Checkpoints and resume](checkpoint.md) |
 | Mask secrets, forbid or cap tools | [Interceptors](middleware.md) |
+| Keep private data off hosted models | [Private data](privacy.md) |
 | Have a person approve tool calls or loop steps | [Asking a person](middleware.md#asking-a-person-toolapproval) |
 | Expose an agent over HTTP | [Serving agents](serving.md) |

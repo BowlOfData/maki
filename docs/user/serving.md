@@ -14,7 +14,7 @@ name: MyAgent
 model: llama3.2
 role: assistant
 # backend: ollama | llamacpp | vllm | openai | anthropic | openrouter (default: ollama)
-# base_url: http://127.0.0.1:8080/v1   # llamacpp / vllm only
+# base_url: http://127.0.0.1:8080/v1   # ollama / llamacpp / vllm
 plugins:
   - web_search
   - file_reader

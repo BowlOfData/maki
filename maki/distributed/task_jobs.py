@@ -20,7 +20,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..exceptions import MakiAPIError, MakiError, MakiNetworkError, MakiTimeoutError, MakiValidationError
+from ..exceptions import MakiAPIError, MakiError, MakiNetworkError, MakiTimeoutError, MakiValidationError, PrivateDataError
 from ..middleware import InterceptorBlocked, InterceptorError
 from ..trace import trace_context
 
@@ -47,6 +47,8 @@ def classify_task_error(exc: BaseException) -> Tuple[int, str]:
     """
     if isinstance(exc, (MakiValidationError, ValueError)):
         return 400, str(exc)
+    if isinstance(exc, PrivateDataError):
+        return 403, "The agent holds private data and has no local model for it"
     if isinstance(exc, InterceptorBlocked):
         return 403, str(exc)
     if isinstance(exc, InterceptorError):

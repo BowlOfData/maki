@@ -4,7 +4,7 @@ import unittest
 from maki import Agent, FallbackBackend
 from maki.backend import LLMBackend
 from maki.exceptions import MakiAPIError, MakiNetworkError, MakiTimeoutError, MakiValidationError
-from maki.objects import LLMResponse, ToolCall
+from maki.objects import GenerationConfig, LLMResponse, Message, ToolCall
 
 
 def reply(text, model="m"):
@@ -187,6 +187,19 @@ class TestAsyncAndSession(unittest.TestCase):
         self.assertIs(fb.last_used, up)
         with self.assertRaises(NotImplementedError):
             asyncio.run(FallbackBackend([Fake("plain")]).async_chat("hi"))
+
+    def test_async_chat_passes_every_argument_to_each_backend_it_tries(self):
+        import asyncio
+        seen = []
+
+        class Async(Fake):
+            async def async_chat(self, prompt, **kw):
+                seen.append((self.label, prompt, kw))
+                return self.request(prompt)
+        sent = {"history": [Message("user", "earlier")], "config": GenerationConfig(temperature=0.1),
+                "system": "be brief", "images": ["x"]}
+        asyncio.run(FallbackBackend([Async("a", error=NET), Async("b")]).async_chat("hi", **sent))
+        self.assertEqual(seen, [("a", "hi", sent), ("b", "hi", sent)])
 
     def test_async_chat_raises_other_errors_at_once(self):
         import asyncio
