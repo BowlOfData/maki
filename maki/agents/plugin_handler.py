@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..callbacks import fire
 from ..exceptions import MakiValidationError
-from ..middleware import InterceptorBlocked, InterceptorChain, InterceptorError, blocked_tool_message
+from ..middleware import InterceptorBlocked, InterceptorChain, blocked_tool_message
 from ..objects import Message, ToolCall, clip_text
 from ..usage import TokenRelay
 from .tool_policy import ToolPolicy
@@ -278,10 +278,10 @@ class PluginHandler:
 
     **Two execution paths:**
 
-    1. **Native** (``backend.supports_native_tools = True``): plugins are
-       translated to the backend's JSON Schema tool format; the backend drives
-       structured tool calls; results are fed back in a bounded loop (max
-       ``_MAX_TOOL_ROUNDS``).
+    1. **Native** (``backend.supports_native_tools = True``, which also needs
+       ``supports_typed_messages``): plugins are translated to JSON Schema tool
+       specs; the backend drives structured tool calls over typed messages;
+       results are fed back in a bounded loop (max ``_MAX_TOOL_ROUNDS``).
 
     2. **Legacy TOOL: regex** (fallback): the LLM emits ``TOOL: {...}``
        directives in plain text; they are parsed with
@@ -698,46 +698,17 @@ class PluginHandler:
     ) -> str:
         """Drive the native tool-calling loop (up to ``ToolPolicy.max_rounds`` rounds, default ``_MAX_TOOL_ROUNDS``).
 
-        A backend with ``supports_typed_messages`` runs the provider-neutral loop
-        (:meth:`_run_typed_tool_loop`). Any other native backend uses its own message format through
-        ``chat_with_tools`` / ``append_tool_results``: the initial user message is built without a
-        TOOL: prompt section, then the loop alternates between model calls and plugin executions.
-        After the maximum rounds a final call with an empty tools list forces a plain-text answer.
+        Runs the provider-neutral loop (:meth:`_run_typed_tool_loop`), which needs a backend with
+        ``supports_typed_messages``. A backend that declares native tools without typed messages is
+        refused: its tool calls would otherwise run without the interceptors, checkpoints and history policy.
+        After the maximum rounds a final call with no tools forces a plain-text answer.
         """
-        tool_specs = self._build_tool_specs()
-        if getattr(self.maki, "supports_typed_messages", False) is True:
-            return self._run_typed_tool_loop(task, context, system, tool_specs, resume)
-        if self._chain().has_model_hooks:
-            raise InterceptorError(
-                f"{type(self.maki).__name__} does not use typed messages, so before_model/after_model "
-                "interceptors cannot see its tool loop; refusing to run it unguarded")
-        if resume:
-            logger.warning("Cannot continue an interrupted tool loop on a backend without typed messages; "
-                           "starting the task again")
-        tools = self.maki.to_tool_schemas(tool_specs)
-
-        user_content = self._native_user_content(task, context)
-        # Structured prior turns, when the host agent's policy sends history as messages.
-        prior = getattr(self, "_history_messages", lambda: None)() or []
-        messages = [{k: v for k, v in m.to_dict().items() if k in ("role", "content", "images")}
-                    for m in prior] + [{"role": "user", "content": user_content}]
-
-        for _ in range(self._tool_policy().max_rounds or _MAX_TOOL_ROUNDS):
-            fire(self._callbacks(), "on_model_start", self, messages)
-            response, tool_calls, messages = self.maki.chat_with_tools(
-                messages, tools, system=system
-            )
-            fire(self._callbacks(), "on_model_end", self, response, tool_calls)
-            if tool_calls is None:
-                return response.content
-            results = self._execute_tool_calls(tool_calls)
-            messages = self.maki.append_tool_results(messages, results)
-
-        # Max rounds reached — force a text answer by omitting tools.
-        fire(self._callbacks(), "on_model_start", self, messages)
-        response, _, _ = self.maki.chat_with_tools(messages, [], system=system)
-        fire(self._callbacks(), "on_model_end", self, response, None)
-        return response.content if response else ""
+        if getattr(self.maki, "supports_typed_messages", False) is not True:
+            raise MakiValidationError(
+                f"{type(self.maki).__name__} sets supports_native_tools but not supports_typed_messages; "
+                "implement to_wire_messages() and _chat_with_tools_full() and set supports_typed_messages = True, "
+                "or clear supports_native_tools to use TOOL: directives")
+        return self._run_typed_tool_loop(task, context, system, self._build_tool_specs(), resume)
 
     # ------------------------------------------------------------------
     # Legacy TOOL: directive path (fallback for non-native backends)

@@ -55,10 +55,10 @@ response.content       # its answer when it asks for none
 (they used not to be counted). The agent uses it automatically for backends that set
 `supports_typed_messages` (all built-in ones except HuggingFace, which has no native tools). Because
 the messages are neutral, a `FallbackBackend` can hand a half-finished tool loop to another provider
-as it is. The older `chat_with_tools` / `append_tool_results` pair still works and is what a custom
-backend without typed support keeps using; to opt in, set `supports_typed_messages = True` and implement
-`to_wire_messages(messages)` (and `_chat_with_tools_full` for exact token counts on tool rounds). The
-shared conformance suite then checks it.
+as it is. A custom backend with `supports_native_tools = True` must also set `supports_typed_messages = True`
+and implement `to_wire_messages(messages)` (and `_chat_with_tools_full` for exact token counts on tool
+rounds); the agent refuses one that does not with a `MakiValidationError`. The shared conformance suite
+checks it. A backend without native tools keeps using `TOOL:` directives.
 
 Callbacks: with a typed backend `on_model_start` receives the typed `Message` list and `on_model_end`
 receives the full response (token counts included) instead of None on a tool round.

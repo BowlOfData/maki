@@ -16,6 +16,7 @@ from maki.agents.tool_schema import coerce_args, parameters_schema
 from maki.callbacks import AgentCallback, fire
 from maki.exceptions import MakiNetworkError
 from maki.objects import LLMResponse, ToolCall
+from maki.test.typed_shim import typed
 
 
 def _r(content: str) -> LLMResponse:
@@ -211,6 +212,7 @@ class TestCoerce(unittest.TestCase):
 def _agent(plugin=None, **kw) -> Agent:
     backend = MagicMock()
     backend.supports_native_tools = True
+    typed(backend)
     agent = Agent("t", backend, **kw)
     agent.plugins["p"] = plugin or Plugin()
     return agent

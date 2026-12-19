@@ -25,7 +25,9 @@ from maki.agents.plugin_handler import (
     _strip_tool_calls,
     _MAX_TOOL_ROUNDS,
 )
+from maki.exceptions import MakiValidationError
 from maki.objects import LLMResponse, ToolCall
+from maki.test.typed_shim import typed
 
 
 def _r(content: str) -> LLMResponse:
@@ -238,9 +240,39 @@ class TestExecuteToolCall(unittest.TestCase):
 
 class TestExecuteWithNativeTools(unittest.TestCase):
 
+    def test_native_backend_without_typed_messages_is_refused(self):
+        backend = MagicMock()
+        backend.supports_native_tools = True
+        backend.supports_typed_messages = False
+        agent = Agent("tester", backend, role="r", instructions="i")
+        with self.assertRaises(MakiValidationError):
+            agent.execute_with_native_tools("task", None, "system")
+        backend.chat_with_tools.assert_not_called()
+
+    def test_untyped_native_backend_still_answers_tasks_without_plugins(self):
+        backend = MagicMock()
+        backend.supports_native_tools = True
+        backend.supports_typed_messages = False
+        backend.chat.return_value = _r("plain answer")
+        agent = Agent("tester", backend, role="r", instructions="i")
+        agent.plugins["p"] = MagicMock()
+        self.assertEqual(agent.execute_task("task", use_plugins=False), "plain answer")
+        backend.chat_with_tools.assert_not_called()
+
+    def test_refusal_names_the_backend_and_the_fix(self):
+        class Custom:
+            supports_native_tools = True
+        agent = Agent("tester", MagicMock(), role="r", instructions="i")
+        agent.maki = Custom()
+        with self.assertRaises(MakiValidationError) as caught:
+            agent.execute_with_native_tools("task", None, "system")
+        self.assertIn("Custom", str(caught.exception))
+        self.assertIn("supports_typed_messages", str(caught.exception))
+
     def _make_agent_with_native_backend(self):
         backend = MagicMock()
         backend.supports_native_tools = True
+        typed(backend)
         backend.to_tool_schemas = MagicMock(return_value=[])
         return Agent("tester", backend, role="r", instructions="i")
 
@@ -408,6 +440,7 @@ class TestExecuteTaskRouting(unittest.TestCase):
     def test_native_path_taken_when_supports_native_tools_is_true(self):
         backend = MagicMock()
         backend.supports_native_tools = True  # explicit bool True, not MagicMock attr
+        typed(backend)
         backend.to_tool_schemas = MagicMock(return_value=[])
         backend.chat_with_tools = MagicMock(
             return_value=(_r("native result"), None, [])

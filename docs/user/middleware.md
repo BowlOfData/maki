@@ -143,7 +143,7 @@ Over HTTP a blocked model call answers `403` with the reason the interceptor gav
 
 ## Limits
 
-- **Model hooks need typed messages.** A backend that does not declare `supports_typed_messages` (all built-in backends do) cannot run `before_model`/`after_model`; the agent refuses to run its tool loop unguarded and raises `InterceptorError`. Tool hooks work everywhere.
+- **Model hooks need typed messages.** The native tool loop always runs over typed messages (all built-in backends support them), so `before_model`/`after_model` see every round; a backend with native tools but without `supports_typed_messages` is refused with a `MakiValidationError`. Tool hooks work everywhere.
 - **Streaming:** `stream_task` runs `before_model` but refuses any `after_model` interceptor (including `Redact`, which also masks answers), because the text has left before it can be checked. Use `execute_task`.
 - `AgentManager`'s own synthesis calls (`final_synthesis`) are not agent calls and are not intercepted; the agents it runs are.
 - `AgentProxy` has no client-side interceptors yet; configure the server's `middleware:` instead.

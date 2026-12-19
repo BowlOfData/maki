@@ -5,7 +5,7 @@ import unittest
 from maki import Agent, FallbackBackend, MemoryPolicy, ToolPolicy
 from maki.backend import LLMBackend
 from maki.callbacks import AgentCallback
-from maki.exceptions import MakiNetworkError
+from maki.exceptions import MakiNetworkError, MakiValidationError
 from maki.objects import ConversationMemory, LLMResponse, Message, ToolCall, expand_tool_traces
 
 
@@ -176,19 +176,12 @@ class TestTypedLoop(unittest.TestCase):
         self.assertEqual(agent.usage.calls, 2)
         self.assertEqual(agent.usage.total_tokens, 10)
 
-    def test_untyped_native_backends_keep_the_provider_loop(self):
-        class Legacy(TypedFake):
+    def test_untyped_native_backends_are_refused(self):
+        class Untyped(TypedFake):
             supports_typed_messages = False
-
-            def chat_with_tools(self, messages, tools, *, system=None, config=None):
-                if not any(m.get("role") == "tool" for m in messages):
-                    return None, [call()], list(messages)
-                return reply("legacy answer"), None, list(messages)
-
-            def append_tool_results(self, messages, results):
-                return list(messages) + [{"role": "tool", "content": r} for _, r in results]
-        agent = agent_with(Legacy())
-        self.assertEqual(agent.execute_task("x", use_plugins=True), "legacy answer")
+        agent = agent_with(Untyped())
+        with self.assertRaises(MakiValidationError):
+            agent.execute_task("x", use_plugins=True)
 
 
 class Lister:

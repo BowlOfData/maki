@@ -11,6 +11,7 @@ from maki.agents.tool_policy import ToolPolicy
 from maki.callbacks import AgentCallback
 from maki.middleware import (BUILTIN_INTERCEPTORS, Block, DenyTools, Interceptor, InterceptorBlocked,
                              InterceptorChain, InterceptorError, MaxArgChars, Redact, build_interceptors)
+from maki.exceptions import MakiValidationError
 from maki.objects import LLMResponse, Message, ToolCall
 
 
@@ -471,28 +472,15 @@ class TestModelHooks(unittest.TestCase):
         agent._call_llm("again hunter2")
         self.assertEqual(agent.maki.chat.call_args[0][0], "again ***")
 
-    def test_backend_without_typed_messages_refuses_model_hooks(self):
+    def test_native_backend_without_typed_messages_is_refused(self):
         backend = MagicMock()
         backend.supports_native_tools = True
         backend.supports_typed_messages = False
         agent = Agent("worker", backend, middleware=[Redact()])
         agent.plugins["p"] = Plugin()
-        with self.assertRaises(InterceptorError):
+        with self.assertRaises(MakiValidationError):
             agent.execute_task("t", use_plugins=True)
         backend.chat_with_tools.assert_not_called()
-
-    def test_backend_without_typed_messages_still_runs_tool_hooks(self):
-        backend = MagicMock()
-        backend.supports_native_tools = True
-        backend.supports_typed_messages = False
-        backend.to_tool_schemas.return_value = []
-        backend.chat_with_tools.side_effect = [(_r(""), [ADD], []), (_r("done"), None, [])]
-        backend.append_tool_results.return_value = []
-        plugin = Plugin()
-        agent = Agent("worker", backend, middleware=[DenyTools(deny=["p__add"])])
-        agent.plugins["p"] = plugin
-        self.assertEqual(agent.execute_task("t", use_plugins=True), "done")
-        self.assertEqual(plugin.calls, [])
 
     def test_stream_applies_before_model_and_refuses_after_model(self):
         class Mask(Interceptor):
