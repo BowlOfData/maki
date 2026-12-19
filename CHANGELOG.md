@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-19
+
+### Removed
+
+- The untyped native tool loop (the `chat_with_tools` / `append_tool_results` round trip in
+  `execute_with_native_tools`). Every built-in backend already ran the typed-message loop, so this
+  only affects a custom backend that sets `supports_native_tools = True` without
+  `supports_typed_messages = True`: it now raises `MakiValidationError` instead of running its tool
+  calls outside the typed loop. Implement `to_wire_messages()` and set `supports_typed_messages = True`
+  (see the backend guide), or clear `supports_native_tools` to use `TOOL:` directives.
+
 ## [0.8.1] - 2026-12-01
 
 Packaging fixes, and Qdrant search working again with current qdrant-client.

@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 from maki.agents import Agent
 from maki.objects import LLMResponse, MemoryPolicy, ToolCall, clip_entry, clip_text
 from maki.test import memory_bench as mb
+from maki.test.typed_shim import TypedShim
 
 
 def _r(content: str) -> LLMResponse:
@@ -148,7 +149,7 @@ class TestStructuredHistory(unittest.TestCase):
     def test_native_tool_path_prefixes_prior_turns_as_messages(self):
         sent = []
 
-        class Native(mb.RecordingBackend):
+        class Native(TypedShim, mb.RecordingBackend):
             supports_native_tools = True
 
             def to_tool_schemas(self, specs):

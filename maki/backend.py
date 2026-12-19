@@ -31,13 +31,14 @@ class LLMBackend(ABC):
       streaming-with-collect respectively.
     * Set ``supports_native_tools = True`` and override
       ``to_tool_schemas()``, ``chat_with_tools()``, and
-      ``append_tool_results()`` to participate in the native tool-calling
-      loop driven by :class:`~maki.agents.plugin_handler.PluginHandler`.
-    * Optionally set ``supports_typed_messages = True`` and implement
-      ``to_wire_messages()`` (plus, for exact token counts on tool rounds,
-      ``_chat_with_tools_full()``) to take part in the provider-neutral loop:
-      the agent then passes typed :class:`~maki.objects.Message` objects to
-      ``chat_turn()`` and never sees the provider's message format.
+      ``append_tool_results()``, and also set ``supports_typed_messages = True``
+      with ``to_wire_messages()`` (plus, for exact token counts on tool rounds,
+      ``_chat_with_tools_full()``) to take part in the provider-neutral tool
+      loop driven by :class:`~maki.agents.plugin_handler.PluginHandler`: the
+      agent passes typed :class:`~maki.objects.Message` objects to
+      ``chat_turn()`` and never sees the provider's message format. A backend
+      with native tools but without typed messages is refused with a
+      ``MakiValidationError``.
 
     Everything else (URL handling, HTTP sessions, tokenisers, rate limiting,
     …) is backend-specific and lives in the subclass.

@@ -15,6 +15,7 @@ from maki.agents import Agent
 from maki.agents.tool_policy import ToolPolicy
 from maki.exceptions import MakiNetworkError
 from maki.objects import LLMResponse, ToolCall
+from maki.test.typed_shim import typed
 from maki.trace import (TraceCallback, build_spans, current_trace, find_trace, list_traces, new_id, read_trace,
                         render_trace, run_cli, trace_context, valid_id)
 
@@ -49,6 +50,7 @@ class Plugin:
 def _agent(path, **kw):
     backend = MagicMock()
     backend.supports_native_tools = True
+    typed(backend)
     backend.to_tool_schemas.return_value = []
     backend.append_tool_results.side_effect = lambda m, r: m
     agent = Agent("t", backend, trace=path, **kw)

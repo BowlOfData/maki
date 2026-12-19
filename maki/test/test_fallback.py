@@ -357,26 +357,6 @@ class Echo:
 
 
 class TestWithAgent(unittest.TestCase):
-    def test_tool_runs_once_when_the_backend_changes_mid_turn(self):
-        Echo.runs = 0
-        call = ToolCall(id="1", name="echo__say", args={"text": "hi"})
-        a = Fake("a", native=True, calls=[[call]])
-        b = Fake("b", native=True)
-        fb = FallbackBackend([a, b])
-        agent = Agent("t", fb)
-        agent.plugins["echo"] = Echo()
-        real = a.chat_with_tools
-
-        def flaky(messages, tools, **kw):
-            if any(m.get("role") == "tool" for m in messages):
-                raise NET  # a dies on the round after the tool ran
-            return real(messages, tools, **kw)
-        a.chat_with_tools = flaky
-        answer = agent.execute_task("say hi", use_plugins=True)
-        self.assertEqual(answer, "b")
-        self.assertEqual(Echo.runs, 1)
-        self.assertIn("echo:hi", b.seen[0][0][0]["content"])
-
     def test_agent_counts_usage_of_the_serving_backend(self):
         fb = FallbackBackend([Fake("a", error=NET), Fake("b")])
         agent = Agent("t", fb)

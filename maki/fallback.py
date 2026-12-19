@@ -15,12 +15,14 @@ status) the same call is repeated on the next one. Errors that no other model wo
 401, validation) are raised at once. When every backend failed, the last error is raised with its
 original type, so ``ToolPolicy`` retries and callers still classify it correctly.
 
-Native tool loops can switch backends in the middle of a turn. When every backend speaks typed messages
-(``supports_typed_messages``, true for all built-in providers with native tools) the loop is already
+Native tool loops can switch backends in the middle of a turn. An agent runs its tool loop over typed
+messages (``supports_typed_messages``, true for all built-in providers with native tools), so the loop is
 provider-neutral: the next backend simply receives the same ``Message`` list, tool calls and results
-included. For other backends the loop is carried in a neutral transcript instead: the backend that
-produced a conversation continues it natively, and any other backend gets the earlier tool calls and
-their results folded into the last user message as text. Tools run exactly once either way.
+included, and tools run exactly once. A chain with a native backend that is not typed is refused by the
+agent (``MakiValidationError``) when a task uses plugins. ``chat_with_tools`` / ``append_tool_results`` on
+the fallback remain for callers that drive a provider loop by hand: they carry the conversation in a
+neutral transcript, where the backend that produced it continues it natively and any other backend gets
+the earlier tool calls and results folded into the last user message as text.
 """
 
 import json

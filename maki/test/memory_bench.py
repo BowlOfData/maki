@@ -15,6 +15,7 @@ from typing import Any, Dict, List
 
 from maki.agents import Agent
 from maki.objects import LLMResponse, ToolCall
+from maki.test.typed_shim import TypedShim
 
 FACT = "The project codename is KESTREL-7."
 FILLER_TASK = "Describe aspect {n} of the migration in detail."
@@ -85,7 +86,7 @@ def recall_at(turn: int = 15, answer_chars: int = 1200, pin: bool = False, **age
     return FACT in RecordingBackend.call_text(backend.calls[-1])
 
 
-class _ToolBackend:
+class _ToolBackend(TypedShim):
     """Native tool-calling stand-in: asks for the tool ``rounds`` times, then answers."""
 
     model = "bench"
