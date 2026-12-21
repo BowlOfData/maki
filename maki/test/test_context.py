@@ -1,7 +1,11 @@
 """Context-window awareness: estimation, truncation detection, the sticky num_ctx policy and the probes."""
+import asyncio
+import json
 import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlsplit
 
 from maki import Agent, FallbackBackend
 from maki.backend import LLMBackend
@@ -460,7 +464,7 @@ class TestCompatTruncation(CompatCase):
             backend.chat(HUGE)
 
     def test_the_window_is_probed_once_and_only_for_big_prompts(self):
-        backend = self.make(window=8192)
+        backend = self.make(window=32768)
         self.adapter.script_text(backend, "ok")
         backend.chat("a short prompt")
         backend._probe_context.assert_not_called()
@@ -520,6 +524,130 @@ class TestCompatProbes(unittest.TestCase):
         backend._http.get.return_value = MagicMock(status_code=200, json=lambda: {"data": [{"id": "m"}]}, text="{}")
         backend._context_cache = None
         self.assertIsNone(backend.context_info().loaded_length)
+
+
+class TestLlamaCppRouter(unittest.TestCase):
+    """llama.cpp serving several models: ``/props`` answers per model, and only for a loaded one."""
+
+    MODEL = "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M"
+
+    def setUp(self):
+        case = self
+        self.loaded, self.loads, self.queries, self.refusal = set(), [], [], (400, "model is not loaded")
+        self.window = 4096
+
+        class Router(BaseHTTPRequestHandler):  # mirrors router_validate_model/get_router_props upstream
+            def do_GET(self):
+                query = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items()}
+                case.queries.append(query)
+                name = query.get("model", "")
+                if not name:
+                    self.reply(200, {"role": "router", "default_generation_settings": {"params": {}, "n_ctx": 0}})
+                elif name != case.MODEL:
+                    self.refuse(400, f"model '{name}' not found")
+                elif name not in case.loaded and query.get("autoload") not in ("false", "0"):
+                    case.loads.append(name)
+                    self.refuse(500, "the probe made the server load a model")
+                elif name not in case.loaded:
+                    self.refuse(*case.refusal)
+                else:
+                    self.reply(200, {"default_generation_settings": {"n_ctx": case.window}})
+
+            def refuse(self, code, message):
+                self.reply(code, {"error": {"code": code, "message": message, "type": "invalid_request_error"}})
+
+            def reply(self, code, body):
+                data = json.dumps(body).encode()
+                self.send_response(code)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Router)
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.adapter = LlamaCppAdapter(self)
+        self.url = f"http://127.0.0.1:{server.server_port}/v1"
+
+    def backend(self, model=MODEL, **kw):
+        backend = self.adapter.make(base_url=self.url, **kw)
+        backend.model = model
+        self.addCleanup(backend.close)
+        return backend
+
+    def test_the_window_of_the_named_model_is_read(self):
+        self.loaded.add(self.MODEL)
+        backend = self.backend()
+        self.assertEqual(backend.context_info(), ContextInfo(None, 4096, "llama.cpp"))
+        backend.context_info()
+        self.assertEqual(len(self.queries), 1)  # a known window is remembered
+
+    def test_asking_never_loads_a_model_and_the_answer_is_not_remembered(self):
+        for refusal in ((400, "model is not loaded"), (400, "model name=m is not running"), (503, "Loading model")):
+            with self.subTest(refusal=refusal):
+                self.loaded.clear()
+                self.refusal = refusal
+                backend = self.backend()
+                self.assertIsNone(backend.context_info().effective)
+                self.assertEqual(self.loads, [])
+                self.loaded.add(self.MODEL)
+                self.assertEqual(backend.context_info().effective, 4096)
+
+    def test_a_cut_is_caught_on_the_request_that_loads_the_model(self):
+        backend = self.backend(on_truncation="error")
+        # 4,096 of about 7,000 tokens is above the ratio: only the window, known once loaded, shows the cut
+        prompt = "word " * 5600
+        self.adapter.script_text(backend, "wrong", prompt_tokens=4096)
+        backend.chat(prompt)
+        self.assertIsNone(backend.last_truncation)  # the model was never loaded: nothing to judge with
+        self.adapter.script_text(backend, "wrong", prompt_tokens=4096)
+        note = backend._note_request
+
+        def note_then_load(*args, **kwargs):
+            note(*args, **kwargs)
+            self.loaded.add(self.MODEL)
+        backend._note_request = note_then_load
+        with self.assertRaisesRegex(MakiContextError, "context window 4096"):
+            backend.chat(prompt)
+
+    def test_a_model_reloaded_with_a_larger_window_is_not_mistaken_for_a_cut(self):
+        self.loaded.add(self.MODEL)
+        backend = self.backend(on_truncation="error")
+        self.assertEqual(backend.context_info().effective, 4096)
+        self.window = 32768
+        self.adapter.script_text(backend, "right", prompt_tokens=7000)
+        backend.chat("word " * 5600)  # 7,000 tokens read: the remembered 4,096 is out of date
+        self.assertIsNone(backend.last_truncation)
+        self.assertEqual(backend.context_info().effective, 32768)
+
+    def test_another_model_is_asked_about_again(self):
+        self.loaded.add(self.MODEL)
+        backend = self.backend(model="nope")
+        self.assertIsNone(backend.context_info().effective)
+        backend.model = self.MODEL
+        self.assertEqual(backend.context_info().effective, 4096)
+
+    def test_an_async_reply_does_not_block_the_event_loop_to_ask_again(self):
+        backend = self.backend()
+
+        async def reply():
+            backend._note_request([{"role": "user", "content": HUGE}])
+            self.loaded.add(self.MODEL)
+            asked = len(self.queries)
+            backend._report_prompt_size(10_000)
+            self.assertEqual(len(self.queries), asked)
+        asyncio.run(reply())
+        self.assertEqual(backend.context_info().effective, 4096)  # the next look finds it
+
+    def test_an_unknown_model_is_asked_about_once(self):
+        backend = self.backend(model="nope")
+        for _ in range(2):
+            self.assertIsNone(backend.context_info().effective)
+        self.assertEqual(len(self.queries), 1)
 
 
 class TestAgentAndFallback(unittest.TestCase):

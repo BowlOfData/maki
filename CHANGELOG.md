@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `MakiLlamaCpp` now finds the context window on a llama.cpp server with several models. It asked without
+  naming the model and got no window. The question never makes the server load a model, and is repeated
+  while the model is not loaded yet
+- A model reloaded with a larger context window no longer causes a false "prompt was probably dropped"
+  warning (or a `MakiContextError` with `on_truncation="error"`), and changing a llama.cpp or vLLM backend's
+  `model` no longer keeps the previous model's window
+
 ## [0.10.0] - 2026-12-19
 
 Private data stays off hosted models, and async calls through a fallback chain keep their history and system prompt.

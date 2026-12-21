@@ -118,7 +118,8 @@ class PromptSizeCheck:
         seen = max(0, reported_tokens)
         if sent < self.min_tokens or reported_tokens <= 0:
             return None
-        cut_to_window = bool(context_length) and sent > context_length and seen >= 0.9 * context_length
+        # More than a window was read: the known window is out of date (the model was reloaded), not a cut.
+        cut_to_window = bool(context_length) and sent > context_length and 0.9 * context_length <= seen <= context_length
         if seen >= self.ratio * sent and not cut_to_window:
             return None
         window = f" (context window {context_length})" if context_length else ""
