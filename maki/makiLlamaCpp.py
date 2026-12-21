@@ -28,7 +28,7 @@ from .config import (
 )
 from .connector import Connector
 from .context import ContextInfo
-from .makiOpenAICompat import OpenAICompatServer
+from .makiOpenAICompat import OpenAICompatServer, WindowNotKnownYet
 from .objects import BackendType, GenerationConfig
 
 
@@ -76,9 +76,19 @@ class MakiLlamaCpp(OpenAICompatServer):
         )
 
     def _probe_context(self) -> ContextInfo:
-        """The window the server runs with, from ``/props`` (``default_generation_settings.n_ctx``)."""
-        props = Connector.json_or_raise(self._http.get(
-            f"{self._server_root}/props", headers=self._headers(), timeout=5))
+        """The window the server runs with, from ``/props`` (``default_generation_settings.n_ctx``).
+
+        A server with several models needs the name; a single-model server ignores it. ``autoload=false``
+        keeps the question from loading a model, which could evict another one.
+        """
+        response = self._http.get(
+            f"{self._server_root}/props", params={"model": self.model, "autoload": "false"},
+            headers=self._headers(), timeout=5, raise_on_status=False)
+        status = response.status_code
+        if status == 503 or (status == 400 and any(t in response.text for t in ("is not loaded", "is not running"))):
+            raise WindowNotKnownYet(f"HTTP {status}: the model is not loaded")
+        Connector.raise_for_response(response)
+        props = Connector.json_or_raise(response)
         n_ctx = (props.get("default_generation_settings") or {}).get("n_ctx")
         return ContextInfo(loaded_length=n_ctx if isinstance(n_ctx, int) and n_ctx > 0 else None, source="llama.cpp")
 

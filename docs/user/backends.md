@@ -91,7 +91,7 @@ MakiLlamaCpp(on_truncation="error")                        # the same for llama.
 
 The need comes from the first request or, better, from an `Agent`, which tells its backend its history budget plus 2,048 tokens for the system message and tools (`hint_context`). `llm.context_info()` returns what the server reports: the model's maximum context (`/api/show`) and the window it is currently loaded with (`/api/ps`).
 
-For llama.cpp, `context_info()` reads `/props` (`n_ctx`); for vLLM it reads `max_model_len` from the model list when the server reports it. Those servers take their window from their own flags (`--ctx-size`, `--max-model-len`), so maki only reports and checks. Not verified: what each of them does when a prompt alone exceeds the window (error or silent cut); the check handles both.
+For llama.cpp, `context_info()` reads `/props` (`n_ctx`) for the backend's model, also on a server with several models. Asking never loads a model: until it is loaded the window is unknown, and maki asks again after the next long request. For vLLM it reads `max_model_len` from the model list when the server reports it. Those servers take their window from their own flags (`--ctx-size`, `--max-model-len`), so maki only reports and checks. Current llama.cpp refuses a prompt that alone exceeds the window with a 400 error (read in its source, 2026-12-21; not run). Not verified for vLLM; the check handles both an error and a silent cut.
 
 ## Rate limits (429)
 

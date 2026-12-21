@@ -15,6 +15,7 @@ A concrete backend sets ``_backend_type``, ``_api_key_env`` and
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -34,6 +35,10 @@ log = logging.getLogger(__name__)
 # These servers accept any bearer token when started without --api-key, but
 # the openai SDK refuses to build a client without one.
 _NO_KEY = "no-key"
+
+
+class WindowNotKnownYet(Exception):
+    """Raised by ``_probe_context`` when the server cannot say yet; the probe is repeated next time."""
 
 
 class OpenAICompatServer(ContextAware, makiOpenAI.MakiOpenAI):
@@ -73,7 +78,7 @@ class OpenAICompatServer(ContextAware, makiOpenAI.MakiOpenAI):
         self._api_key = api_key or os.environ.get(self._api_key_env)
         self._rate_limiter = RateLimiter(rate_limit) if rate_limit is not None else None
         self._init_size_check(on_truncation)
-        self._context_cache: Optional[ContextInfo] = None
+        self._context_cache: Optional[tuple[str, ContextInfo]] = None
 
         # Operator-configured endpoint (usually loopback or LAN), so
         # allow_private=True, matching MakiLLama's Ollama connection.
@@ -130,16 +135,34 @@ class OpenAICompatServer(ContextAware, makiOpenAI.MakiOpenAI):
         return ContextInfo()
 
     def context_info(self) -> ContextInfo:
-        """The server's context window, as far as it will say (probed once, then cached)."""
-        cached = getattr(self, "_context_cache", None)
-        if cached is None:
+        """The server's context window, as far as it will say.
+
+        Probed once per model, then cached; only "not known yet" (the model is not loaded) is asked again.
+        """
+        model, cached = getattr(self, "_context_cache", None) or (None, None)
+        if cached is None or model != self.model:
+            model = self.model
             try:
                 cached = self._probe_context()
+            except WindowNotKnownYet as exc:
+                log.debug("context window not known yet: %s", exc)
+                return ContextInfo()
             except Exception as exc:  # a probe must never break a request
                 log.debug("context probe failed: %s", exc)
                 cached = ContextInfo()
-            self._context_cache = cached
+            self._context_cache = (model, cached)
         return cached
+
+    def _learn_window(self) -> Optional[int]:
+        """Ask again after a response: the request itself may have loaded the model.
+
+        Not from an event loop, which the blocking probe would freeze; the next long request asks instead.
+        """
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return self.context_info().effective
+        return None
 
     def _note_request(self, messages: Iterable[Any], context_length: Optional[int] = None) -> None:
         # The window is only worth a probe for prompts big enough to be judged at all.
@@ -147,6 +170,12 @@ class OpenAICompatServer(ContextAware, makiOpenAI.MakiOpenAI):
                 and estimate_tokens(messages_chars(messages)) >= self._size_check.min_tokens:
             context_length = self.context_info().effective
         super()._note_request(messages, context_length)
+
+    def _report_prompt_size(self, reported_tokens: int) -> None:
+        cached = getattr(self, "_context_cache", None)
+        if cached and reported_tokens > (cached[1].effective or reported_tokens):
+            self._context_cache = None  # it read more than the window we know: the model was reloaded
+        super()._report_prompt_size(reported_tokens)
 
     def _parse_response(self, response: object, elapsed: float) -> LLMResponse:
         result = super()._parse_response(response, elapsed)
