@@ -55,6 +55,7 @@ import uuid
 from typing import Any, Dict, List, Literal, Optional, Union
 
 from ..agents.agent import Agent
+from ..exceptions import MakiTokenLimitError
 from ..trace import PARENT_SPAN_HEADER, TRACE_HEADER, set_inherited, trace_context, valid_id
 from .task_jobs import (APPROVAL_ID_PATTERN, MAX_NOTE_CHARS, TASK_ID_PATTERN, NoSuchApproval, TaskJobs,
                         TaskQueueFull, classify_task_error)
@@ -397,6 +398,9 @@ def stream(req: ExecuteRequest, request: Request, _: None = Depends(_auth)):
         try:
             for chunk in ag.stream_task(req.task, req.context, use_plugins=req.use_plugins):
                 yield f"data: {json.dumps({'chunk': chunk})}\n\n"
+        except MakiTokenLimitError as e:
+            logger.warning("stream for agent '%s': %s", ag.name, e)
+            yield f"data: {json.dumps({'error': str(e), 'status': classify_task_error(e)[0]})}\n\n"
         except Exception:
             logger.exception("stream failed for agent '%s'", ag.name)
             yield f"data: {json.dumps({'error': 'stream failed; see server logs'})}\n\n"

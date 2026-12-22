@@ -27,6 +27,7 @@ BACKENDS = {
     "llamacpp": ("makiLlamaCpp", "MakiLlamaCpp"),
     "vllm": ("makiVllm", "MakiVllm"),
 }
+THINK_BACKENDS = ("ollama", "llamacpp")  # providers whose backend takes think= and json_format=
 
 
 def split_spec(spec: str) -> Tuple[str, Optional[str]]:

@@ -20,7 +20,8 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..exceptions import MakiAPIError, MakiError, MakiNetworkError, MakiTimeoutError, MakiValidationError, PrivateDataError
+from ..exceptions import (MakiAPIError, MakiError, MakiNetworkError, MakiTimeoutError, MakiTokenLimitError,
+                          MakiValidationError, PrivateDataError)
 from ..middleware import InterceptorBlocked, InterceptorError
 from ..trace import trace_context
 
@@ -57,6 +58,8 @@ def classify_task_error(exc: BaseException) -> Tuple[int, str]:
         return 504, "Agent backend timed out"
     if isinstance(exc, MakiNetworkError):
         return 502, "Agent backend unavailable"
+    if isinstance(exc, MakiTokenLimitError):
+        return 422, str(exc)  # 4xx: a client must not retry it
     if isinstance(exc, MakiAPIError):
         return 400, "Agent backend rejected the request"
     if isinstance(exc, MakiError):

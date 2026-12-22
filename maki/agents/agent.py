@@ -22,7 +22,7 @@ from ..callbacks import AgentCallback, fire
 from ..exceptions import MakiError, MakiNetworkError, MakiTimeoutError, MakiAPIError, PrivateDataError
 from ..fallback import FallbackBackend
 from ..middleware import Interceptor, InterceptorError
-from ..objects import ConversationMemory, MemoryPolicy, Message, ToolCall, clip_text
+from ..objects import ConversationMemory, MemoryPolicy, Message, ToolCall, clip_text, require_answer
 from ..privacy import agent_in_use, describe, is_local, local_only, replace_references, tool_patterns
 from ..skills import coerce_registry
 from ..usage import Usage, attach_usage
@@ -451,7 +451,7 @@ class Agent(PluginHandler, ReasoningEngine):
                 self, (self.maki.chat_collect if self.use_streaming else self.maki.chat)(user_msg, **chat_kwargs))
         finally:
             fire(self.callbacks, "on_model_end", self, response, None)  # also closes the span when the call failed
-        result = response.content
+        result = require_answer(response).content
         if result is None:
             raise MakiAPIError(f"Backend returned None content for task '{task}'")
 

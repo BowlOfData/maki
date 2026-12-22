@@ -19,7 +19,7 @@ from .config import (
     DEFAULT_REQUEST_TIMEOUT,
     OPENAI_API_KEY_ENV,
 )
-from .exceptions import MakiNetworkError, MakiTimeoutError, error_for_status, retry_after_of
+from .exceptions import MakiNetworkError, MakiTimeoutError, MakiTokenLimitError, error_for_status, retry_after_of
 from .objects import BackendType, GenerationConfig, LLMResponse, Message, RateLimiter, ToolCall
 from .session import ChatSession
 
@@ -138,8 +138,9 @@ class MakiOpenAI(LLMBackend):
 
     def _parse_response(self, response: object, elapsed: float) -> LLMResponse:
         usage = response.usage  # type: ignore[attr-defined]
+        choice = response.choices[0]  # type: ignore[attr-defined]
         return LLMResponse(
-            content=response.choices[0].message.content or "",  # type: ignore[attr-defined]
+            content=choice.message.content or "",  # type: ignore[attr-defined]
             model=response.model,  # type: ignore[attr-defined]
             prompt_tokens=usage.prompt_tokens if usage else 0,
             completion_tokens=usage.completion_tokens if usage else 0,
@@ -148,6 +149,7 @@ class MakiOpenAI(LLMBackend):
             done=True,
             backend=self._backend_type,
             cached_tokens=self._cached_tokens(usage),
+            truncated=getattr(choice, "finish_reason", None) == "length",
         )
 
     @staticmethod
@@ -213,10 +215,16 @@ class MakiOpenAI(LLMBackend):
                 stream=True,
                 **self._request_kwargs(cfg),
             ) as stream:
+                answered = False
                 for chunk in stream:
-                    delta = chunk.choices[0].delta.content if chunk.choices else None
+                    if not chunk.choices:
+                        continue
+                    delta = chunk.choices[0].delta.content
                     if delta:
+                        answered = answered or bool(delta.strip())
                         yield delta
+                    if not answered and getattr(chunk.choices[0], "finish_reason", None) == "length":
+                        raise MakiTokenLimitError()
         except _openai_sdk.APITimeoutError as e:
             raise MakiTimeoutError(f"stream() timed out: {e}") from e
         except _openai_sdk.APIConnectionError as e:

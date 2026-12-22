@@ -15,6 +15,8 @@ model: llama3.2
 role: assistant
 # backend: ollama | llamacpp | vllm | openai | anthropic | openrouter (default: ollama)
 # base_url: http://127.0.0.1:8080/v1   # ollama / llamacpp / vllm
+# max_tokens: 8192   # most tokens one reply may use, thinking included (default 2048)
+# think: false       # ollama / llamacpp: turn the model's thinking off
 plugins:
   - web_search
   - file_reader

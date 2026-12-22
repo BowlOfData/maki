@@ -90,9 +90,10 @@ class OllamaAdapter(Adapter):
     def _data(message, p, c):
         return {"model": "m", "message": message, "done": True, "prompt_eval_count": p, "eval_count": c}
 
-    def script_text(self, backend, text, prompt_tokens=7, completion_tokens=3):
+    def script_text(self, backend, text, prompt_tokens=7, completion_tokens=3, truncated=False):
         backend._session.queue.append(_OllamaResponse(self._data(
-            {"role": "assistant", "content": text}, prompt_tokens, completion_tokens)))
+            {"role": "assistant", "content": text}, prompt_tokens, completion_tokens)
+            | {"done_reason": "length" if truncated else "stop"}))
 
     def script_tool_call(self, backend, name, args):
         backend._session.queue.append(_OllamaResponse(self._data(
@@ -215,9 +216,10 @@ class OpenAIAdapter(Adapter):
         return NS(model="m", choices=[NS(message=message, finish_reason=finish)],
                   usage=NS(prompt_tokens=p, completion_tokens=c, total_tokens=p + c))
 
-    def script_text(self, backend, text, prompt_tokens=7, completion_tokens=3):
+    def script_text(self, backend, text, prompt_tokens=7, completion_tokens=3, truncated=False):
         message = NS(content=text, tool_calls=None, reasoning_content=None)
-        backend._client.queue.append(self._response(message, "stop", prompt_tokens, completion_tokens))
+        finish = "length" if truncated else "stop"
+        backend._client.queue.append(self._response(message, finish, prompt_tokens, completion_tokens))
 
     def script_tool_call(self, backend, name, args):
         call = NS(id="call_1", function=NS(name=name, arguments=json.dumps(args)))
@@ -268,8 +270,11 @@ class OpenRouterAdapter(OpenAIAdapter):
 # ---------------------------------------------------------------------------
 
 class _AnthropicStream:
-    def __init__(self, texts):
-        self.text_stream = iter(texts)
+    def __init__(self, texts, stop="end_turn"):
+        self.text_stream, self._stop = iter(texts), stop
+
+    def get_final_message(self):
+        return NS(stop_reason=self._stop, usage=NS(output_tokens=9))
 
     def __enter__(self):
         return self
@@ -281,6 +286,7 @@ class _AnthropicStream:
 class _AnthropicClient:
     def __init__(self, is_async=False):
         self.calls, self.queue, self.error, self.stream_texts = [], [], None, []
+        self.stream_stop = "end_turn"
         self.messages = NS(create=self._acreate if is_async else self._create, stream=self._stream)
 
     def _create(self, **kwargs):
@@ -296,7 +302,7 @@ class _AnthropicClient:
         self.calls.append(kwargs)
         if self.error:
             raise self.error
-        return _AnthropicStream(self.stream_texts)
+        return _AnthropicStream(self.stream_texts, self.stream_stop)
 
 
 class AnthropicAdapter(Adapter):
@@ -335,9 +341,9 @@ class AnthropicAdapter(Adapter):
     def _response(blocks, stop, p, c):
         return NS(model="m", content=blocks, stop_reason=stop, usage=NS(input_tokens=p, output_tokens=c))
 
-    def script_text(self, backend, text, prompt_tokens=7, completion_tokens=3):
+    def script_text(self, backend, text, prompt_tokens=7, completion_tokens=3, truncated=False):
         backend._client.queue.append(self._response(
-            [NS(type="text", text=text)], "end_turn", prompt_tokens, completion_tokens))
+            [NS(type="text", text=text)], "max_tokens" if truncated else "end_turn", prompt_tokens, completion_tokens))
 
     def script_tool_call(self, backend, name, args):
         backend._client.queue.append(self._response(

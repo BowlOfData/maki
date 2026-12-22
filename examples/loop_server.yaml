@@ -8,7 +8,7 @@ model: gemma4:26b
 think: false            # keep the model's reasoning out of the replies a loop judges
 stateful: true          # loops share one conversation; use stateless + context "fresh" otherwise
 
-judge:                  # enables POST /loop; ollama judges run in JSON mode with thinking off
+judge:                  # enables POST /loop; ollama and llamacpp judges run in JSON mode with thinking off
   backend: ollama
   model: gemma4:26b
   temperature: 0

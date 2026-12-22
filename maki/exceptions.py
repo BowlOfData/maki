@@ -45,6 +45,23 @@ class MakiAPIError(MakiError):
         self.retry_after = retry_after  # seconds the server asked callers to wait (429), when it said
 
 
+class MakiTokenLimitError(MakiAPIError):
+    """The model used its whole output limit without writing an answer, usually by thinking too long.
+
+    Not retried: the same request would end the same way.
+    """
+
+    def __init__(self, tokens: int = 0):
+        used = f" ({tokens} tokens)" if tokens else ""
+        super().__init__(f"The model reached its output limit{used} before writing an answer; it may have spent it on "
+                         "thinking. Raise max_tokens (GenerationConfig, or the agent's YAML), or turn the model's "
+                         "thinking off")
+        self.tokens = tokens
+
+    def __reduce__(self):  # the default would pass the finished message back in as ``tokens``
+        return type(self), (self.tokens,)
+
+
 def parse_retry_after(value: Any) -> Optional[float]:
     """Seconds from a ``Retry-After`` header value (delta-seconds or an HTTP date); None if absent or invalid."""
     if value is None or isinstance(value, bool):

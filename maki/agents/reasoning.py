@@ -13,7 +13,7 @@ import time
 from typing import Any, Dict, List
 
 from ..exceptions import MakiNetworkError, MakiTimeoutError, MakiAPIError
-from ..objects import clip_entry
+from ..objects import clip_entry, require_answer
 
 
 logger = logging.getLogger(__name__)
@@ -123,7 +123,7 @@ class ReasoningEngine:
 
     def _call_llm(self, prompt: str) -> str:
         """Send a plain prompt to the backend and return the response text."""
-        return self.maki.chat(prompt).content
+        return require_answer(self.maki.chat(prompt)).content
 
     def _bounded_entry(self, entry: dict) -> dict:
         """Clip a history entry per the host's memory policy (unchanged when it has none)."""

@@ -15,7 +15,7 @@ print(result.stop_reason, result.iterations)
 print(result.artifact)
 ```
 
-`writer` must be created with `stateful=True` (the default `context="shared"` keeps one conversation) or you must pass `context="fresh"`. `reviewer` must be a different, stateless agent. Back it with a JSON-capable model with thinking off; on Ollama create it with `MakiLLama(json_format=True, think=False)`.
+`writer` must be created with `stateful=True` (the default `context="shared"` keeps one conversation) or you must pass `context="fresh"`. `reviewer` must be a different, stateless agent. Back it with a JSON-capable model with thinking off; on Ollama create it with `MakiLLama(json_format=True, think=False)`, on llama.cpp with `MakiLlamaCpp(json_format=True, think=False)`.
 
 ## Requirements and who checks them
 

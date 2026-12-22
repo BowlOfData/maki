@@ -376,9 +376,10 @@ class TestCli(unittest.TestCase):
             built.append((spec, kw))
             return Scripted(spec, {"PONG": "PONG", "17 + 25": "42"})
         with patch("maki.backend_factory.init_backend", side_effect=fake):
-            code, out = self._run("--models", "ollama:q", "openai:gpt-4o", "--suite", "basic", "--no-think",
+            code, out = self._run("--models", "ollama:q", "llamacpp:q", "openai:gpt-4o", "--suite", "basic", "--no-think",
                                   "--no-warmup")
         self.assertIn(("ollama:q", {"think": False}), built)
+        self.assertIn(("llamacpp:q", {"think": False}), built)
         self.assertIn(("openai:gpt-4o", {}), built)
         self.assertEqual(code, 0)
 
@@ -405,6 +406,16 @@ class TestCli(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn(fragment, out)
 
+    def test_think_options_reach_every_spelling_of_a_backend_that_takes_them(self):
+        from argparse import Namespace
+
+        from maki.eval import _cli_models
+        for spec in ("llamacpp", " LlamaCpp:m", "ollama", "Ollama:m"):
+            with self.subTest(spec=spec):
+                judge, models = _cli_models(Namespace(judge=spec, models=[spec], no_think=True))
+                self.assertEqual((judge.maki.think, judge.maki.json_format), (False, True))
+                self.assertIs(models[spec].think, False)
+
     def test_an_ollama_judge_is_built_in_json_mode_with_thinking_off(self):
         from unittest.mock import patch
         built = []
@@ -414,8 +425,10 @@ class TestCli(unittest.TestCase):
             return Scripted(spec)
         with patch("maki.backend_factory.init_backend", side_effect=fake):
             self._run("--models", "ollama:m", "--judge", "ollama:j", "--suite", "basic", "--no-warmup")
+            self._run("--models", "ollama:m", "--judge", "llamacpp:j", "--suite", "basic", "--no-warmup")
             self._run("--models", "ollama:m", "--judge", "openai:gpt-4o", "--suite", "basic", "--no-warmup")
         self.assertIn(("ollama:j", {"think": False, "json_format": True}), built)
+        self.assertIn(("llamacpp:j", {"think": False, "json_format": True}), built)
         self.assertIn(("openai:gpt-4o", {}), built)
 
     def test_exit_code_is_nonzero_when_runs_errored(self):

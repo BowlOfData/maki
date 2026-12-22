@@ -75,7 +75,7 @@ python -m maki eval --suite basic --models ollama:qwen3.5:4b ollama:gemma4:26b -
 python -m maki eval --suite long_context --models ollama:gemma4:26b --json report.json
 ```
 
-`--no-think` turns thinking off for `ollama:` models (thinking models are several times slower and spend many more tokens), `--judge provider:model` supplies a judge (an `ollama:` judge runs in JSON mode with thinking off), and `--json FILE` saves the report. The exit code is non-zero if any run errored.
+`--no-think` turns thinking off for `ollama:` and `llamacpp:` models (thinking models are several times slower and spend many more tokens), `--judge provider:model` supplies a judge (an `ollama:` or `llamacpp:` judge runs in JSON mode with thinking off), and `--json FILE` saves the report. The exit code is non-zero if any run errored.
 
 ## Limits
 

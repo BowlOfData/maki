@@ -42,6 +42,24 @@ class ServerConfigTests(unittest.TestCase):
         self.assertIs(self.load("name: a\nthink: false\n").agent.maki.think, False)
         self.assertIsNone(self.load("name: a\n").agent.maki.think)
 
+    def test_llamacpp_gets_the_same_judge_and_think_settings(self):
+        cfg = self.load("name: a\nbackend: llamacpp\nmodel: m\nthink: false\n"
+                        "judge:\n  backend: llamacpp\n  model: j\n")
+        self.assertIs(cfg.agent.maki.think, False)
+        self.assertFalse(cfg.agent.maki.json_format)
+        self.assertEqual((cfg.judge.maki.think, cfg.judge.maki.json_format), (False, True))
+
+    def test_max_tokens_reaches_the_agent_its_fallbacks_and_its_judge(self):
+        cfg = self.load("name: a\nmax_tokens: 9000\n"
+                        "fallback:\n  - ollama:b\n  - {backend: ollama, model: c, max_tokens: 50}\n"
+                        "judge:\n  model: j\n  max_tokens: 700\n")
+        self.assertEqual([b.config.max_tokens for b in cfg.agent.maki.backends], [9000, 9000, 50])
+        self.assertEqual(cfg.judge.maki.config.max_tokens, 700)
+        self.assertEqual(self.load("name: a\n").agent.maki.config.max_tokens, 2048)
+        for bad in ("0", "lots", "1.5", "true", ""):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "max_tokens"):
+                self.load(f"name: a\nmax_tokens: {bad}\n")
+
     def test_judge_with_plugins_or_unknown_keys_is_rejected(self):
         for body in ("name: a\njudge:\n  plugins: [file_writer]\n", "name: a\njudge:\n  allow_dangerous_tools: true\n",
                      "name: a\njudge: nope\n"):

@@ -31,7 +31,7 @@ from .objects import LLMResponse, Message, GenerationConfig, RateLimiter, Backen
 from .session import ChatSession
 from .context import (DEFAULT_NUM_CTX_CAP, ContextAware, ContextInfo, choose_num_ctx, estimate_tokens,
                       messages_chars)
-from .exceptions import MakiNetworkError
+from .exceptions import MakiNetworkError, MakiTokenLimitError
 from .privacy import is_local_url
 
 # ---------------------------------------------------------------------------
@@ -334,6 +334,7 @@ class MakiLLama(ContextAware, LLMBackend):
         completion_tokens = data.get("eval_count", 0)
         self._report_prompt_size(prompt_tokens)
         content = data["message"]["content"]
+        reasoning = None
         # Thinking models (gemma4, qwen3, …) may leave content empty when the model
         # exhausted its budget on the reasoning trace. Fall back to the thinking field
         # so callers always receive something extractable.
@@ -341,7 +342,7 @@ class MakiLLama(ContextAware, LLMBackend):
             thinking = data["message"].get("thinking", "")
             if thinking:
                 log.debug("_parse_response: content empty, falling back to thinking field")
-                content = thinking
+                content = reasoning = thinking
         return LLMResponse(
             content=content,
             model=data.get("model", self.model),
@@ -351,6 +352,8 @@ class MakiLLama(ContextAware, LLMBackend):
             elapsed_seconds=elapsed,
             done=data.get("done", True),
             backend=BackendType.OLLAMA,
+            reasoning=reasoning,
+            truncated=data.get("done_reason") == "length",
         )
 
     def chat(
@@ -411,13 +414,17 @@ class MakiLLama(ContextAware, LLMBackend):
                 stream=True,
                 timeout=self.timeout,
             )
+            answered = False
             for line in Connector.iter_lines(response):
                 if line:
                     data = json.loads(line)
                     chunk = data.get("message", {}).get("content", "")
                     if chunk:
+                        answered = answered or bool(chunk.strip())
                         yield chunk
                     if data.get("done"):
+                        if not answered and data.get("done_reason") == "length":
+                            raise MakiTokenLimitError(data.get("eval_count", 0))
                         break
         except Exception as e:
             log.error("stream failed: %s", e)
@@ -478,11 +485,12 @@ class MakiLLama(ContextAware, LLMBackend):
 
         elapsed = time.perf_counter() - t0
         content = "".join(chunks)
+        reasoning = None
         if response_format is None and not content.strip():
             thinking = last_data.get("message", {}).get("thinking", "")
             if thinking:
                 log.debug("chat_collect: content empty, falling back to thinking field")
-                content = thinking
+                content = reasoning = thinking
         prompt_tokens = last_data.get("prompt_eval_count", 0)
         completion_tokens = last_data.get("eval_count", 0)
         self._report_prompt_size(prompt_tokens)
@@ -495,6 +503,8 @@ class MakiLLama(ContextAware, LLMBackend):
             total_tokens=prompt_tokens + completion_tokens,
             elapsed_seconds=elapsed,
             done=last_data.get("done", True),
+            reasoning=reasoning,
+            truncated=last_data.get("done_reason") == "length",
         )
 
     async def async_chat(

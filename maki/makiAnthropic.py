@@ -19,7 +19,7 @@ from .config import (
     DEFAULT_ANTHROPIC_MODEL,
     DEFAULT_REQUEST_TIMEOUT,
 )
-from .exceptions import MakiNetworkError, MakiTimeoutError, error_for_status, retry_after_of
+from .exceptions import MakiNetworkError, MakiTimeoutError, MakiTokenLimitError, error_for_status, retry_after_of
 from .objects import BackendType, GenerationConfig, LLMResponse, Message, RateLimiter, ToolCall
 from .session import ChatSession
 
@@ -153,6 +153,7 @@ class MakiAnthropic(LLMBackend):
             done=True,
             backend=BackendType.ANTHROPIC,
             cached_tokens=cached if isinstance(cached, int) else 0,
+            truncated=getattr(response, "stop_reason", None) == "max_tokens",
         )
 
     # ------------------------------------------------------------------
@@ -219,9 +220,15 @@ class MakiAnthropic(LLMBackend):
                 messages=messages,
                 **kwargs,
             ) as s:
+                answered = False
                 for text in s.text_stream:
                     if text:
+                        answered = answered or bool(text.strip())
                         yield text
+                if not answered:
+                    final = s.get_final_message()
+                    if final.stop_reason == "max_tokens":
+                        raise MakiTokenLimitError(final.usage.output_tokens)
         except _anthropic_sdk.APITimeoutError as e:
             raise MakiTimeoutError(f"stream() timed out: {e}") from e
         except _anthropic_sdk.APIConnectionError as e:

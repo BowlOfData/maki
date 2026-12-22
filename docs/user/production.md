@@ -203,6 +203,7 @@ backend: llamacpp
 # model: claude-sonnet-4-5
 
 temperature: 0.2
+# max_tokens: 8192   # most tokens one reply may use, thinking included (default 2048); raise it for thinking models
 
 tool_policy:
   max_rounds: 6      # model/tool round trips before an answer is forced

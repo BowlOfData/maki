@@ -407,7 +407,10 @@ class AgentProxy:
 
     @staticmethod
     def _stream_chunks(response: Any) -> Generator[str, None, None]:
-        """Chunks from the server's SSE stream, ending at ``[DONE]``; a remote error becomes MakiNetworkError."""
+        """Chunks from the server's SSE stream, ending at ``[DONE]``.
+
+        A remote error becomes MakiNetworkError, or MakiAPIError when the server marks it as one a retry won't fix.
+        """
         for raw in Connector.iter_lines(response):
             line = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
             if not line.startswith("data: "):
@@ -417,6 +420,9 @@ class AgentProxy:
                 return
             data = json.loads(data_part)
             if "error" in data:
+                status = data.get("status")
+                if isinstance(status, int) and 400 <= status < 500:
+                    raise error_for_status(status, f"Stream error from remote agent ({status}): {data['error']}")
                 raise MakiNetworkError(f"Stream error from remote agent: {data['error']}")
             if "chunk" in data:
                 yield data["chunk"]

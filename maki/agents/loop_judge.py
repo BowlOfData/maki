@@ -12,7 +12,7 @@ Two kinds of check decide whether a loop requirement is met:
   is missing or unparsable marks the whole call as a judge error.
 
 For best results build the judge on a backend in JSON mode with thinking off (for
-``MakiLLama``: ``json_format=True, think=False``); a default thinking judge often
+``MakiLLama`` and ``MakiLlamaCpp``: ``json_format=True, think=False``); a default thinking judge often
 returns truncated or reasoning-polluted replies.
 """
 

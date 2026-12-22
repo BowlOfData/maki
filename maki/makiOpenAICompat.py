@@ -216,7 +216,7 @@ class OpenAICompatServer(ContextAware, makiOpenAI.MakiOpenAI):
                 stream_options={"include_usage": True},
                 **self._request_kwargs(cfg),
             ) as stream:
-                content, reasoning, usage, model = self._collect_stream(stream)
+                content, reasoning, usage, model, truncated = self._collect_stream(stream)
         except makiOpenAI._openai_sdk.APITimeoutError as e:
             raise MakiTimeoutError(f"chat_collect() timed out: {e}") from e
         except makiOpenAI._openai_sdk.APIConnectionError as e:
@@ -237,16 +237,18 @@ class OpenAICompatServer(ContextAware, makiOpenAI.MakiOpenAI):
             backend=self._backend_type,
             reasoning="".join(reasoning) or None,
             cached_tokens=makiOpenAI.MakiOpenAI._cached_tokens(usage),
+            truncated=truncated,
         )
         log.info("chat_collect: %.2fs, %d tokens", elapsed, result.total_tokens)
         return result
 
     def _collect_stream(self, stream) -> tuple:
-        """Drain a chat-completions stream into ``(content parts, reasoning parts, usage, model)``."""
+        """Drain a chat-completions stream into ``(content parts, reasoning parts, usage, model, truncated)``."""
         content: list[str] = []
         reasoning: list[str] = []
         usage = None
         model = self.model
+        truncated = False
         for chunk in stream:
             if getattr(chunk, "usage", None) is not None:
                 usage = chunk.usage
@@ -254,13 +256,14 @@ class OpenAICompatServer(ContextAware, makiOpenAI.MakiOpenAI):
                 model = chunk.model
             if not chunk.choices:
                 continue
+            truncated = truncated or getattr(chunk.choices[0], "finish_reason", None) == "length"
             delta = chunk.choices[0].delta
             if isinstance(delta.content, str) and delta.content:
                 content.append(delta.content)
             thinking = self._reasoning_of(delta)
             if thinking:
                 reasoning.append(thinking)
-        return content, reasoning, usage, model
+        return content, reasoning, usage, model, truncated
 
     # ------------------------------------------------------------------
     # Native endpoints beyond chat

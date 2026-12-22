@@ -2,7 +2,7 @@
 Schema-constrained generation with pydantic validation and error-feedback retries.
 
 The backend must accept ``response_format=<JSON schema dict>`` on ``chat()``
-(``MakiLLama`` does, via Ollama structured outputs). Requires ``pydantic>=2``
+(``MakiLLama`` and ``MakiLlamaCpp`` do). Requires ``pydantic>=2``
 (extra: ``structured``).
 
 Example:
@@ -127,6 +127,8 @@ def generate_structured(
             value = model_cls.model_validate_json(raw)  # type: ignore[attr-defined]
         except Exception as exc:  # pydantic.ValidationError or malformed JSON
             detail = _format_errors(exc)
+            if getattr(response, "truncated", False) is True:
+                detail += "\n- the reply was cut at the output limit: shorten it, raise max_tokens or turn thinking off"
             errors.append(detail)
             log.warning("structured output attempt %d/%d failed:\n%s", attempt, max_retries + 1, detail)
             convo = convo + [Message("user", current_prompt), Message("assistant", raw)]
@@ -135,7 +137,8 @@ def generate_structured(
         return StructuredResult(value=value, response=response, attempts=attempt, errors=errors)
 
     raise StructuredOutputError(
-        f"no schema-valid output from {getattr(backend, 'model', '?')} after {max_retries + 1} attempt(s)",
+        f"no schema-valid output from {getattr(backend, 'model', '?')} after {max_retries + 1} attempt(s); "
+        f"last error:\n{errors[-1]}",
         attempts=max_retries + 1,
         errors=errors,
         last_raw=raw,

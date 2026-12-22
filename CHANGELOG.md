@@ -6,8 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `MakiLlamaCpp` can hold replies to JSON (`response_format="json"` or a JSON schema, `json_format=True`) and
+  switch the model's thinking (`think=`), like the Ollama backend. `generate_structured()`, loop judges,
+  `think:` in the `maki serve` YAML and `maki eval --no-think` / `--judge` now work with it. A `think:` that a
+  `backend: llamacpp` config already had was ignored until now and takes effect
+- `LLMResponse.truncated`: the model stopped at its output limit (`max_tokens`)
+- `MakiTokenLimitError`, a `MakiAPIError`. `maki serve` answers 422 with its message; on `/stream` the error event
+  carries `"status": 422`, and `AgentProxy` raises it as a `MakiAPIError`, not as a network error worth retrying
+- `max_tokens:` in the `maki serve` YAML, for the agent, `fallback:` entries and `judge:`. The key was ignored until now
+
 ### Fixed
 
+- An `Agent` no longer returns an empty text when the model spent its whole output limit without answering,
+  typically on thinking. It raises `MakiTokenLimitError`, so a workflow task fails instead of passing nothing on.
+  Unfinished thinking, which the Ollama backend returns when there is no answer, counts as no answer too
+- `maki eval --no-think` and `--judge` ignored a backend without a model (`ollama`) or in capitals and left thinking on
+- `generate_structured()` now says when a reply was cut at the output limit, and its error names the last problem
 - `MakiLlamaCpp` now finds the context window on a llama.cpp server with several models. It asked without
   naming the model and got no window. The question never makes the server load a model, and is repeated
   while the model is not loaded yet

@@ -438,24 +438,25 @@ def add_cli_arguments(parser: Any) -> None:
     parser.add_argument("--trace", metavar="FILE", help="record every run in this trace file (maki trace show FILE)")
     parser.add_argument("--no-warmup", action="store_true", help="include model load time in the timings")
     parser.add_argument("--no-think", action="store_true",
-                        help="turn model thinking off for ollama: models (thinking models are much slower)")
+                        help="turn model thinking off for ollama: and llamacpp: models (thinking models are much slower)")
     parser.add_argument("--verbose", action="store_true", help="show maki's own log lines while running")
     parser.add_argument("--list", action="store_true", help="list the built-in suites and exit")
 
 
 def _cli_models(args: Any) -> Tuple[Optional[Agent], Any]:
     """The judge agent and the models for the command line, built (and so validated) before anything runs."""
-    from .backend_factory import init_backend, split_spec
+    from .backend_factory import THINK_BACKENDS, init_backend, split_spec
 
     # A judge answers best in JSON mode with thinking off (see maki.agents.loop_judge).
-    judge_options = {"think": False, "json_format": True} if (args.judge or "").startswith("ollama:") else {}
-    judge = Agent("judge", init_backend(args.judge, **judge_options), role="reviewer") if args.judge else None
+    judge = None
+    if args.judge:
+        options = {"think": False, "json_format": True} if split_spec(args.judge)[0] in THINK_BACKENDS else {}
+        judge = Agent("judge", init_backend(args.judge, **options), role="reviewer")
+    takes_think = [split_spec(spec)[0] in THINK_BACKENDS for spec in args.models]  # a bad spec fails before anything runs
     if not args.no_think:
-        for spec in args.models:  # fail on a bad spec before anything runs
-            split_spec(spec)
         return judge, args.models
-    return judge, {spec: init_backend(spec, think=False) if spec.startswith("ollama:") else spec
-                   for spec in args.models}
+    return judge, {spec: init_backend(spec, think=False) if takes else spec
+                   for spec, takes in zip(args.models, takes_think)}
 
 
 def _print_result(result: RunResult) -> None:

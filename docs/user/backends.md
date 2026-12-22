@@ -91,7 +91,16 @@ MakiLlamaCpp(on_truncation="error")                        # the same for llama.
 
 The need comes from the first request or, better, from an `Agent`, which tells its backend its history budget plus 2,048 tokens for the system message and tools (`hint_context`). `llm.context_info()` returns what the server reports: the model's maximum context (`/api/show`) and the window it is currently loaded with (`/api/ps`).
 
-For llama.cpp, `context_info()` reads `/props` (`n_ctx`) for the backend's model, also on a server with several models. Asking never loads a model: until it is loaded the window is unknown, and maki asks again after the next long request. For vLLM it reads `max_model_len` from the model list when the server reports it. Those servers take their window from their own flags (`--ctx-size`, `--max-model-len`), so maki only reports and checks. Current llama.cpp refuses a prompt that alone exceeds the window with a 400 error (read in its source, 2026-12-21; not run). Not verified for vLLM; the check handles both an error and a silent cut.
+For llama.cpp, `context_info()` reads `/props` (`n_ctx`) for the backend's model, also on a server with several models. Asking never loads a model: until it is loaded the window is unknown, and maki asks again after the next long request. For vLLM it reads `max_model_len` from the model list when the server reports it. Those servers take their window from their own flags (`--ctx-size`, `--max-model-len`), so maki only reports and checks. Current llama.cpp refuses a prompt that alone exceeds the window with a 400 error (checked on a real server, 2026-12-21). Not verified for vLLM; the check handles both an error and a silent cut.
+
+## When the output limit is reached
+
+`GenerationConfig.max_tokens` (default 2048) limits what the model writes, its thinking included. A thinking model can spend all of it before the answer starts.
+
+- `LLMResponse.truncated` is `True` when the model stopped at the limit (OpenAI-style servers, Anthropic, Ollama). The text may be cut or empty; `chat()` returns it as it is.
+- An `Agent` raises `MakiTokenLimitError` when the limit was reached with no answer and no tool call, so an empty text is never passed on as a result. It is a `MakiAPIError` and is not retried. Raise `max_tokens` (in the YAML of `maki serve`: `max_tokens:`, also under `judge:`) or turn thinking off. `stream()` raises it too.
+- A cut answer that has some text is returned; check `truncated` if that matters to you.
+- Ollama: when only thinking came back, `chat()` returns the thinking text as the content (and in `reasoning`). At the limit an agent does not take that for an answer and raises the error.
 
 ## Rate limits (429)
 
@@ -130,8 +139,8 @@ Streaming falls back only before the first chunk. A native tool loop can switch 
 the backend that produced the conversation continues it natively, any other gets the earlier tool
 calls and results as text in the last user message, and tools never run twice. Structured history
 is sent only when every backend supports it. In agent YAML, a `fallback:` list wraps the main backend; each entry is a `provider:model` string or a
-mapping with `backend`, `model`, `base_url`, `temperature` and `think`, and inherits the agent's
-`temperature` unless it sets one.
+mapping with `backend`, `model`, `base_url`, `temperature`, `max_tokens` and `think`, and inherits the
+agent's `temperature` and `max_tokens` unless it sets its own.
 
 ## Ollama
 
@@ -208,6 +217,22 @@ print(response.reasoning)           # thinking text from reasoning models, else 
 - **Router mode:** start `llama serve` without a model and pass the name, e.g. `MakiLlamaCpp(model="ggml-org/gemma-3-4b-it-qat-GGUF:Q4_0")`.
 - **Production:** llama.cpp is the suggested self-hosted backend. Start it with `--api-key` on loopback and set `LLAMACPP_API_KEY` for Maki; see [Running in production](production.md#step-2-prepare-the-model-server-and-the-key-it-needs).
 - **Other servers:** pass `base_url="http://192.168.1.20:8080/v1"` for a LAN host and `api_key=` (or `LLAMACPP_API_KEY`) if the server uses `--api-key`.
+
+**Structured replies and thinking.** `chat()`, `chat_collect()` and `async_chat()` take the same two options as the Ollama backend:
+
+```python
+reply = llm.chat("Extract the person: Ada, 36.", think=False, response_format={
+    "type": "object",
+    "properties": {"name": {"type": "string"}, "age": {"type": "integer"}},
+    "required": ["name", "age"],
+})
+judge = MakiLlamaCpp(json_format=True, think=False)    # for every call; also what a loop judge needs
+```
+
+- `response_format` is `"json"` or a JSON-schema dict; the server lets the model write nothing else. `generate_structured()` works too.
+- `think=False` turns thinking off for models whose chat template has the switch (Qwen, for example); others ignore it. Use it with JSON: a thinking model can spend its whole `max_tokens` before the JSON starts, and a cut reply is not valid JSON. Check `truncated`.
+- llama.cpp refuses JSON together with tools, so tool rounds of an agent leave it out.
+- In YAML, `think:` works for `backend: llamacpp`, and a `judge:` on it runs in JSON mode with thinking off.
 
 Embeddings and reranking need a server started with `--embedding` or `--rerank`:
 

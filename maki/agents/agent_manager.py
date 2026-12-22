@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from ..aio import run_in_thread
 from ..backend import LLMBackend
 from ..callbacks import AgentCallback
-from ..objects import MemoryPolicy
+from ..objects import MemoryPolicy, require_answer
 from ..privacy import in_private_tool, is_private, local_only, receive_private, share
 from ..trace import shared_trace
 from .agent import Agent
@@ -272,7 +272,7 @@ class AgentManager:
             )
             try:
                 backend = self._synthesis_backend(m['agent'] for m in task_metadata.values())
-                results['final_synthesis'] = backend.chat(synthesis_prompt).content
+                results['final_synthesis'] = require_answer(backend.chat(synthesis_prompt)).content
             except Exception as e:
                 logger.error(f"Failed to create synthesis: {str(e)}", exc_info=True)
                 results['final_synthesis'] = None
@@ -357,7 +357,7 @@ class AgentManager:
         )
 
         try:
-            return self._synthesis_backend(agent_results).chat(synthesis_prompt).content
+            return require_answer(self._synthesis_backend(agent_results).chat(synthesis_prompt)).content
         except Exception as e:
             logger.error(f"Failed to create final synthesis: {str(e)}", exc_info=True)
             raise RuntimeError(

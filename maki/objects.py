@@ -6,6 +6,8 @@ from typing import Any, Dict, Optional
 import threading
 import time as _time
 
+from .exceptions import MakiTokenLimitError
+
 
 class BackendType(str, Enum):
     OLLAMA = "ollama"
@@ -568,6 +570,7 @@ class LLMResponse:
     reasoning: Optional[str] = None  # thinking text, when the backend returns it separately
     cached_tokens: int = 0  # prompt tokens served from the provider's prompt cache, when reported
     tool_calls: Optional[list] = None  # list[ToolCall] when the model asked for tools (chat_turn)
+    truncated: bool = False  # the model stopped at its output limit (max_tokens), so content may be cut or empty
 
     def __str__(self) -> str:
         return self.content
@@ -588,6 +591,7 @@ class LLMResponse:
             "backend": self.backend.value,
             "reasoning": self.reasoning,
             "cached_tokens": self.cached_tokens,
+            "truncated": self.truncated,
         }
         if self.tool_calls:
             data["tool_calls"] = [tc.to_dict() for tc in self.tool_calls]
@@ -607,7 +611,23 @@ class LLMResponse:
             reasoning=data.get("reasoning"),
             cached_tokens=data.get("cached_tokens", 0),
             tool_calls=[ToolCall.from_dict(c) for c in data["tool_calls"]] if data.get("tool_calls") else None,
+            truncated=data.get("truncated", False),
         )
+
+
+def require_answer(response: Any) -> Any:
+    """*response*, unless the model ran into its output limit before writing any answer.
+
+    A content that only repeats the thinking (Ollama's stand-in for a missing one) is no answer either.
+
+    Raises:
+        MakiTokenLimitError: The limit was reached with no text and no tool call.
+    """
+    if getattr(response, "truncated", False) is True and not response.tool_calls:
+        answer = (response.content or "").strip()
+        if not answer or answer == (response.reasoning or "").strip():
+            raise MakiTokenLimitError(response.completion_tokens)
+    return response
 
 
 class RateLimiter:

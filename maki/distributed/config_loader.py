@@ -13,7 +13,8 @@ model: llama3.2             # optional; falls back to each backend's default. Wi
                             # key, "openai:gpt-4o" selects both the provider and the model
 base_url: http://127.0.0.1:8080/v1  # optional; ollama / llamacpp / vllm
 temperature: 0.7            # optional, default 0.7
-think: false                # optional, ollama only: false turns model thinking off (a thinking
+max_tokens: 2048            # optional, default 2048; most tokens one reply may use, thinking included
+think: false                # optional, ollama and llamacpp: false turns model thinking off (a thinking
                             # model can leak its reasoning into the reply, which pollutes loop artifacts)
 stateful: false             # optional, default false
 use_streaming: false        # optional, default false
@@ -49,7 +50,7 @@ tool_policy:                # optional; how tool calls run
   text_tool_calls: false    # also run <tool_call> markup a local model writes into its text
 fallback:                   # optional; backends tried in order when the main one fails
   - openai:gpt-4o          # (network error, timeout, 408/429): "provider:model" strings
-  - backend: ollama        # or mappings with backend/model/base_url/temperature/think
+  - backend: ollama        # or mappings with backend/model/base_url/temperature/max_tokens/think
     model: gemma4:26b
     base_url: http://gpu-box:11434
 skills:                     # optional; Agent Skills the model can load on demand (see docs/user/skills.md)
@@ -64,8 +65,8 @@ plugins:                    # optional list of built-in plugin names; must be
   - file_reader
 judge:                      # optional; enables POST /loop. A separate, stateless
   backend: ollama           # reviewer agent that judges loop requirements. Keys:
-  model: gemma4:26b         # backend, model, base_url, temperature, instructions.
-                            # (ollama: JSON mode on, thinking off.)  Without it /loop
+  model: gemma4:26b         # backend, model, base_url, temperature, max_tokens, instructions.
+                            # (ollama, llamacpp: JSON mode on, thinking off.)  Without it /loop
                             # answers 503: the served agent never judges its own work.
 loop:                       # optional caps for remote loops
   max_iterations: 20        # default 20
@@ -94,7 +95,7 @@ from typing import Any, Optional
 from ..agents.agent import Agent
 from ..agents.tool_policy import ToolPolicy
 from ..backend import LLMBackend
-from ..backend_factory import BACKENDS
+from ..backend_factory import BACKENDS, THINK_BACKENDS
 from ..exceptions import PrivateDataError
 from ..middleware import build_interceptors
 from ..objects import GenerationConfig, MemoryPolicy
@@ -107,7 +108,7 @@ _BACKENDS = BACKENDS
 _BASE_URL_BACKENDS = ("ollama", "llamacpp", "vllm")
 
 
-def _ollama_kwargs(cfg: dict, judge: bool) -> dict:
+def _thinking_kwargs(cfg: dict, judge: bool) -> dict:
     kwargs: dict = {}
     if "think" in cfg:  # False stops reasoning text leaking into replies
         kwargs["think"] = bool(cfg["think"])
@@ -120,8 +121,8 @@ def _build_fallback(primary: LLMBackend, cfg: dict) -> LLMBackend:
     """Wrap *primary* so the ``fallback:`` entries are tried when it fails; no section means no wrapper.
 
     An entry is a ``"provider:model"`` string or a mapping with the same keys as the agent's own
-    backend (``backend``, ``model``, ``base_url``, ``temperature``, ``think``); it inherits the
-    agent's ``temperature`` unless it sets one.
+    backend (``backend``, ``model``, ``base_url``, ``temperature``, ``max_tokens``,
+    ``think``); it inherits the agent's ``temperature`` and ``max_tokens`` unless it sets its own.
     """
     entries = cfg.get("fallback")
     if entries is None:
@@ -131,7 +132,7 @@ def _build_fallback(primary: LLMBackend, cfg: dict) -> LLMBackend:
     if not valid:
         raise ValueError("'fallback' must be a non-empty list of 'provider:model' strings or backend mappings")
     from ..fallback import FallbackBackend
-    inherited = {"temperature": cfg["temperature"]} if "temperature" in cfg else {}
+    inherited = {key: cfg[key] for key in ("temperature", "max_tokens") if key in cfg}
     built = [_build_backend({**inherited, **({"model": e} if isinstance(e, str) else e)}) for e in entries]
     return FallbackBackend([primary, *built])
 
@@ -150,13 +151,18 @@ def _build_backend(cfg: dict, judge: bool = False) -> LLMBackend:
     module_name, class_name = _BACKENDS[backend_name]
     backend_class = getattr(importlib.import_module(f"..{module_name}", __package__), class_name)
 
-    kwargs: dict = {"config": GenerationConfig(temperature=float(cfg.get("temperature", 0.7)))}
+    generation: dict = {"temperature": float(cfg.get("temperature", 0.7))}
+    if "max_tokens" in cfg:
+        if isinstance(cfg["max_tokens"], bool):
+            raise ValueError("max_tokens must be a positive integer")
+        generation["max_tokens"] = cfg["max_tokens"]
+    kwargs: dict = {"config": GenerationConfig(**generation)}
     if model:
         kwargs["model"] = model
     if backend_name in _BASE_URL_BACKENDS and cfg.get("base_url"):
         kwargs["base_url"] = cfg["base_url"]
-    if backend_name == "ollama":
-        kwargs.update(_ollama_kwargs(cfg, judge))
+    if backend_name in THINK_BACKENDS:
+        kwargs.update(_thinking_kwargs(cfg, judge))
     backend = backend_class(**kwargs)
     if "local" in cfg:
         if not isinstance(cfg["local"], bool):
@@ -295,7 +301,7 @@ def load_agent_from_config(path: str) -> Agent:
     return _agent_from_cfg(_read_config(path))
 
 
-_JUDGE_KEYS = {"backend", "model", "base_url", "temperature", "instructions", "local"}  # think/json are forced
+_JUDGE_KEYS = {"backend", "model", "base_url", "temperature", "max_tokens", "instructions", "local"}  # think/json are forced
 _LOOP_KEYS = {"max_iterations", "max_seconds", "max_tokens", "loop_dir_base", "retention_days", "require_approval"}
 
 

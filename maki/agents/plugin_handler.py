@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..callbacks import fire
 from ..exceptions import MakiValidationError, PrivateDataError
 from ..middleware import InterceptorBlocked, InterceptorChain, blocked_tool_message
-from ..objects import Message, ToolCall, clip_text
+from ..objects import Message, ToolCall, clip_text, require_answer
 from ..privacy import matches, run_tool
 from ..usage import TokenRelay
 from .tool_policy import ToolPolicy
@@ -350,7 +350,7 @@ class PluginHandler:
 
     def _chat(self, fn, prompt: str, system: Optional[str] = None, history: Optional[List[Message]] = None):
         """``fn(prompt, system=, history=)`` (a backend's ``chat``) with the agent's interceptors around it."""
-        return self._chain().guard_chat(self, fn, prompt, system, history)
+        return require_answer(self._chain().guard_chat(self, fn, prompt, system, history))
 
     def _call_llm(self, prompt: str) -> str:
         """Send a plain prompt to the backend and return the response text."""
@@ -692,7 +692,7 @@ class PluginHandler:
                 fire(callbacks, "on_model_end", self, response, (calls or None) if response else None)
             if not calls:
                 self._last_tool_trace = messages[start:]
-                return response.content
+                return require_answer(response).content
             messages.append(Message("assistant", content, tool_calls=list(calls)))
             for call, result in self._execute_tool_calls(calls):
                 messages.append(Message("tool", result, tool_call_id=call.id, name=call.name))
@@ -713,7 +713,7 @@ class PluginHandler:
         finally:
             fire(callbacks, "on_model_end", self, response, None)
         self._last_tool_trace = messages[start:]
-        answer = response.content or ""
+        answer = require_answer(response).content or ""
         if offered:
             ignored, answer = _extract_markup_tool_calls(answer, offered)
             if ignored:
